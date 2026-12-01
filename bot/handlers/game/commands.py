@@ -568,7 +568,8 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         if scheduled:
             stage4_message = (
                 "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>\n"
-                "/pidor — руками.\n\n"
+                "/pidor — руками.\n"
+                "Администрация может переиграть розыгрыш в любой момент.\n\n"
                 f"{stage4_message}\n\n"
                 f"{format_next_draw(context.game.next_draw_at)}"
             )
