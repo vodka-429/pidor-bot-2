@@ -86,7 +86,8 @@ async def test_first_draw_persists_schedule_and_repeat_shows_it(scheduled_game):
     assert (result.game_id, result.year, result.day) == (env.game.id, 2026, 291)
     coins = env.session.exec(select(PidorCoinTransaction)).all()
     assert coins
-    assert '19.10.2026 с 14:00 МСК' in env.update.effective_chat.send_message.await_args.args[0]
+    announcement = env.update.effective_chat.send_message.await_args.args[0]
+    assert '19.10.2026 с 14:00 МСК.\nОтложенку кидают пидоры.' in announcement
     await pidor_cmd(env.update, env.context)
     env.rng.assert_called_once()
     assert '19\\.10\\.2026 с 14:00 МСК' in env.update.message.reply_markdown_v2.await_args.args[0]

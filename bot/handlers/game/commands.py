@@ -567,6 +567,7 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         # Отправляем финальное сообщение с кнопкой перевыбора
         if scheduled:
             stage4_message += "\n\n" + format_next_draw(context.game.next_draw_at)
+            stage4_message += "\nОтложенку кидают пидоры."
         await send_result_with_reroll_button(update, context, stage4_message, cur_year, cur_day)
 
         # Сообщение о свопе монет (если сработал)
