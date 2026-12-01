@@ -3,6 +3,7 @@ import pytest
 import time
 from unittest.mock import MagicMock, AsyncMock, patch
 from sqlalchemy.exc import DisconnectionError, OperationalError
+from telegram import Update
 
 from bot.handlers.db.handlers import retry_on_db_error, tg_user_middleware_handler
 
@@ -104,6 +105,31 @@ async def test_retry_on_db_error_exponential_backoff():
         assert delay1 >= 0.08  # Should be around 0.1s
         assert delay2 >= 0.18  # Should be around 0.2s
         assert delay2 > delay1  # Second delay should be longer
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("message_fields", [{}, {"is_from_offline": True}], ids=["omitted", "offline"])
+async def test_tg_user_middleware_logs_offline_flag(mock_context, caplog, message_fields):
+    update = Update.de_json(
+        {
+            "update_id": 1,
+            "message": {
+                "message_id": 2,
+                "date": 1,
+                "chat": {"id": 3, "type": "supergroup"},
+                "from": {"id": 4, "is_bot": False, "first_name": "Test"},
+                "text": "/pidor",
+                **message_fields,
+            },
+        },
+        bot=None,
+    )
+    with caplog.at_level("INFO", logger="bot.handlers.db.handlers"):
+        await tg_user_middleware_handler(update, mock_context)
+
+    [line] = [message for message in caplog.messages if message.startswith("MESSAGE_RECEIVED ")]
+    assert f"is_from_offline={message_fields.get('is_from_offline')}" in line
 
 
 @pytest.mark.asyncio

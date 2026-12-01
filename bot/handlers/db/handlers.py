@@ -58,7 +58,8 @@ async def tg_user_middleware_handler(update: Update, context: ECallbackContext):
         if command or reply_to is not None:
             logger.info(
                 "MESSAGE_RECEIVED update_id=%s chat_id=%s user_id=%s "
-                "message_id=%s command=%s reply_to_message_id=%s reply_to_bot=%s",
+                "message_id=%s command=%s reply_to_message_id=%s reply_to_bot=%s "
+                "is_from_offline=%s",
                 update.update_id,
                 update.effective_chat.id if update.effective_chat else None,
                 update.effective_user.id if update.effective_user else None,
@@ -70,6 +71,7 @@ async def tg_user_middleware_handler(update: Update, context: ECallbackContext):
                     and reply_to.from_user
                     and reply_to.from_user.id == context.bot.id
                 ),
+                message.is_from_offline,
             )
     elif update.callback_query:
         update_type = f"callback_query (data: {update.callback_query.data})"
