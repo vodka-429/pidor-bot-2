@@ -15,6 +15,7 @@ from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.draw_schedule_service import (
     MOSCOW_TZ, as_utc, choose_next_draw_at, format_draw_locked,
 )
+from bot.handlers.game.phrases import stage1, stage2, stage3
 
 
 @pytest.mark.parametrize('hour', [0, 18])
@@ -86,16 +87,18 @@ async def test_first_draw_persists_schedule_and_repeat_shows_it(scheduled_game):
     assert (result.game_id, result.year, result.day) == (env.game.id, 2026, 291)
     coins = env.session.exec(select(PidorCoinTransaction)).all()
     assert coins
-    sent_message = env.update.effective_chat.send_message.await_args
-    assert sent_message.kwargs['parse_mode'] == 'HTML'
-    announcement = sent_message.args[0]
-    assert announcement.startswith(
-        '🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>\n'
-        '/pidor — руками.\n'
-        'Администрация может переиграть розыгрыш в любой момент.\n\n'
-    )
-    assert announcement.endswith('19.10.2026 с 14:00 МСК.')
+    send_message = env.update.effective_chat.send_message
+    reminder, second_stage, third_stage, result_message = send_message.await_args_list[-4:]
+    assert all(call.args[0] not in stage1.phrases for call in send_message.await_args_list)
+    assert second_stage.args[0] in stage2.phrases
+    assert third_stage.args[0] in stage3.phrases
+    assert result_message.args[0].endswith('19.10.2026 с 14:00 МСК.')
+    assert 'ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ' not in result_message.args[0]
+    assert reminder.kwargs['parse_mode'] == 'HTML'
+    assert reminder.args[0] == '🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>'
+    sent_count = send_message.await_count
     await pidor_cmd(env.update, env.context)
+    assert send_message.await_count == sent_count
     env.rng.assert_called_once()
     assert '19\\.10\\.2026 с 14:00 МСК' in env.update.message.reply_markdown_v2.await_args.args[0]
     assert len(env.session.exec(select(PidorCoinTransaction)).all()) == len(coins)

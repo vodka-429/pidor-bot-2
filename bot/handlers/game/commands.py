@@ -497,7 +497,13 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             await asyncio.sleep(config.constants.game_result_time_delay)
 
         logger.debug("Sending stage 1 message")
-        await update.effective_chat.send_message(random.choice(stage1.phrases))
+        if scheduled:
+            await update.effective_chat.send_message(
+                "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>",
+                parse_mode="HTML",
+            )
+        else:
+            await update.effective_chat.send_message(random.choice(stage1.phrases))
         await asyncio.sleep(config.constants.game_result_time_delay)
         logger.debug("Sending stage 2 message")
         await update.effective_chat.send_message(random.choice(stage2.phrases))
@@ -566,13 +572,7 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
 
         # Отправляем финальное сообщение с кнопкой перевыбора
         if scheduled:
-            stage4_message = (
-                "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>\n"
-                "/pidor — руками.\n"
-                "Администрация может переиграть розыгрыш в любой момент.\n\n"
-                f"{stage4_message}\n\n"
-                f"{format_next_draw(context.game.next_draw_at)}"
-            )
+            stage4_message += "\n\n" + format_next_draw(context.game.next_draw_at)
         await send_result_with_reroll_button(update, context, stage4_message, cur_year, cur_day)
 
         # Сообщение о свопе монет (если сработал)
