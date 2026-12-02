@@ -497,7 +497,7 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             await asyncio.sleep(config.constants.game_result_time_delay)
 
         logger.debug("Sending stage 1 message")
-        if scheduled:
+        if scheduled and update.message.is_from_offline is True:
             await update.effective_chat.send_message(
                 "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>",
                 parse_mode="HTML",
