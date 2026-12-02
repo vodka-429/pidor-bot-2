@@ -67,7 +67,10 @@ def scheduled_game(mocker):
         rng = mocker.patch('bot.handlers.game.draw_schedule_service.random.randint', return_value=14)
         selection = mocker.spy(selection_service, 'select_winner_with_effects')
         chat = SimpleNamespace(id=game.chat_id, send_message=AsyncMock())
-        update = SimpleNamespace(effective_chat=chat, message=SimpleNamespace(reply_markdown_v2=AsyncMock()))
+        update = SimpleNamespace(
+            effective_chat=chat,
+            message=SimpleNamespace(reply_markdown_v2=AsyncMock(), is_from_offline=None),
+        )
         context = SimpleNamespace(db_session=session, tg_user=players[0], game=game, bot=AsyncMock())
         yield SimpleNamespace(
             engine=engine, session=session, game=game, players=players,
@@ -88,14 +91,7 @@ async def test_first_draw_persists_schedule_and_repeat_shows_it(scheduled_game):
     coins = env.session.exec(select(PidorCoinTransaction)).all()
     assert coins
     send_message = env.update.effective_chat.send_message
-    reminder, second_stage, third_stage, result_message = send_message.await_args_list[-4:]
-    assert all(call.args[0] not in stage1.phrases for call in send_message.await_args_list)
-    assert second_stage.args[0] in stage2.phrases
-    assert third_stage.args[0] in stage3.phrases
-    assert result_message.args[0].endswith('19.10.2026 с 14:00 МСК.')
-    assert 'ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ' not in result_message.args[0]
-    assert reminder.kwargs['parse_mode'] == 'HTML'
-    assert reminder.args[0] == '🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>'
+    assert send_message.await_args.args[0].endswith('19.10.2026 с 14:00 МСК.')
     sent_count = send_message.await_count
     await pidor_cmd(env.update, env.context)
     assert send_message.await_count == sent_count
@@ -104,6 +100,27 @@ async def test_first_draw_persists_schedule_and_repeat_shows_it(scheduled_game):
     assert len(env.session.exec(select(PidorCoinTransaction)).all()) == len(coins)
     with Session(env.engine) as restarted:
         assert as_utc(restarted.get(Game, env.game.id).next_draw_at) == expected.astimezone(timezone.utc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('offline_flag,expected_text,expected_parse_mode', [
+    (None, 'First stage', None),
+    (False, 'First stage', None),
+    (True, '🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>', 'HTML'),
+])
+async def test_draw_reminder_requires_offline_flag(
+    scheduled_game, mocker, offline_flag, expected_text, expected_parse_mode,
+):
+    env = scheduled_game
+    env.update.message.is_from_offline = offline_flag
+    mocker.patch.object(stage1, 'phrases', ['First stage'])
+    await pidor_cmd(env.update, env.context)
+    first, second, third, result = env.update.effective_chat.send_message.await_args_list[-4:]
+    assert first.args[0] == expected_text
+    assert first.kwargs.get('parse_mode') == expected_parse_mode
+    assert second.args[0] in stage2.phrases
+    assert third.args[0] in stage3.phrases
+    assert 'ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ' not in result.args[0]
 
 
 @pytest.mark.asyncio
@@ -146,12 +163,14 @@ async def test_missed_day_does_not_delay_current_draw(scheduled_game):
 async def test_disabled_keeps_legacy_behavior(scheduled_game):
     env = scheduled_game
     env.config.constants.random_start_enabled = False
+    env.update.message.is_from_offline = True
     # Even a retained future schedule must not affect a disabled feature.
     future = datetime(2026, 10, 20, tzinfo=timezone.utc)
     env.game.next_draw_at = future
     env.session.commit()
     await pidor_cmd(env.update, env.context)
     env.rng.assert_not_called()
+    assert env.update.effective_chat.send_message.await_args_list[-4].args[0] in stage1.phrases
     assert len(env.session.exec(select(GameResult)).all()) == 1
     assert as_utc(env.game.next_draw_at) == future
 
