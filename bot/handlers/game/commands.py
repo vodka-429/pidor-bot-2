@@ -499,9 +499,7 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         logger.debug("Sending stage 1 message")
         if scheduled:
             await update.effective_chat.send_message(
-                "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>\n"
-                "/pidor — руками.\n"
-                "Администрация может переиграть розыгрыш в любой момент.",
+                "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>",
                 parse_mode="HTML",
             )
         else:

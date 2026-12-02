@@ -95,11 +95,7 @@ async def test_first_draw_persists_schedule_and_repeat_shows_it(scheduled_game):
     assert result_message.args[0].endswith('19.10.2026 с 14:00 МСК.')
     assert 'ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ' not in result_message.args[0]
     assert reminder.kwargs['parse_mode'] == 'HTML'
-    assert reminder.args[0] == (
-        '🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>\n'
-        '/pidor — руками.\n'
-        'Администрация может переиграть розыгрыш в любой момент.'
-    )
+    assert reminder.args[0] == '🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>'
     sent_count = send_message.await_count
     await pidor_cmd(env.update, env.context)
     assert send_message.await_count == sent_count
