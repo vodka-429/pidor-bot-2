@@ -99,9 +99,9 @@ def render_closed_table_text() -> str:
     return ROULETTE_TABLE_CLOSED
 
 
-def _label(title: str, totals: Dict[str, int], code: str) -> str:
+def _label(title: str, totals: Dict[str, int], code: str, sep: str = " · ") -> str:
     total = totals.get(code, 0)
-    return f"{title} · {total}" if total > 0 else title
+    return f"{title}{sep}{total}" if total > 0 else title
 
 
 def build_table_keyboard(
@@ -109,22 +109,23 @@ def build_table_keyboard(
     totals: Dict[str, int],
     chips: Iterable[int] = (2, 5, 10, 20),
 ) -> InlineKeyboardMarkup:
-    """Полная клавиатура стола; суммы по полю показываются, только если они больше нуля."""
+    """Компактная клавиатура стола: числа без эмодзи, чтобы шесть кнопок в ряд не обрезались
+    на телефоне; суммы по полю показываются, только если они больше нуля."""
 
-    def button(title: str, code: str) -> InlineKeyboardButton:
-        return InlineKeyboardButton(_label(title, totals, code), callback_data=f"rl_{table_id}_{code}")
+    def button(title: str, code: str, sep: str = " · ") -> InlineKeyboardButton:
+        return InlineKeyboardButton(_label(title, totals, code, sep), callback_data=f"rl_{table_id}_{code}")
 
     def plain(title: str, code: str) -> InlineKeyboardButton:
         return InlineKeyboardButton(title, callback_data=f"rl_{table_id}_{code}")
 
     rows = [
-        [button("🔴 Красное", "red"), button("⚫ Чёрное", "black"), button("🟢 0", "n0")],
+        [button("🔴", "red"), button("⚫", "black"), button("🟢 0", "n0")],
         [button("Чёт", "even"), button("Нечет", "odd"), button("1–18", "low"), button("19–36", "high")],
         [button("1–12", "d1"), button("13–24", "d2"), button("25–36", "d3")],
     ]
     for start in range(1, 37, 6):
         rows.append([
-            button(format_number(n), f"n{n}") for n in range(start, start + 6)
+            button(str(n), f"n{n}", sep="·") for n in range(start, start + 6)
         ])
     rows.append([plain(f"🪙{chip}", f"c{chip}") for chip in chips])
     rows.append([

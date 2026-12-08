@@ -23,21 +23,20 @@ def test_keyboard_has_eleven_rows_in_expected_layout():
     assert [len(row) for row in rows] == [3, 4, 3, 6, 6, 6, 6, 6, 6, 4, 2]
 
 
-def test_keyboard_grid_has_wheel_colors():
+def test_keyboard_is_compact():
     buttons = {b.callback_data: b.text for b in _flat(build_table_keyboard(7, {}))}
-    assert buttons["rl_7_n1"].startswith("🔴")
-    assert buttons["rl_7_n2"].startswith("⚫")
-    assert buttons["rl_7_n36"].startswith("🔴")
+    assert buttons["rl_7_n1"] == "1"
+    assert buttons["rl_7_n36"] == "36"
     assert buttons["rl_7_n0"].startswith("🟢")
-    assert buttons["rl_7_red"].startswith("🔴")
-    assert buttons["rl_7_black"].startswith("⚫")
+    assert buttons["rl_7_red"] == "🔴"
+    assert buttons["rl_7_black"] == "⚫"
 
 
 def test_keyboard_shows_sums_only_when_positive():
     buttons = {b.callback_data: b.text for b in _flat(build_table_keyboard(
         7, {"red": 15, "n5": 3, "even": 0}))}
-    assert buttons["rl_7_red"] == "🔴 Красное · 15"
-    assert buttons["rl_7_n5"].endswith("· 3")
+    assert buttons["rl_7_red"] == "🔴 · 15"
+    assert buttons["rl_7_n5"] == "5·3"
     assert "·" not in buttons["rl_7_black"]
     assert "·" not in buttons["rl_7_even"]
     assert "·" not in buttons["rl_7_n6"]
