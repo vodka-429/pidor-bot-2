@@ -184,6 +184,7 @@ GIVE_COINS_BUTTON_TEXT = "💰 Дайте койнов"
 GIVE_COINS_SUCCESS = "✅ Вы получили +{amount} 💰! Баланс: {balance} 💰"
 GIVE_COINS_ALREADY_CLAIMED = "❌ Вы уже получали койны сегодня!"
 GIVE_COINS_ERROR_NOT_REGISTERED = "❌ Вы не зарегистрированы в игре! Используйте /pidoreg"
+GIVE_COINS_ERROR_DISABLED = "❌ Раздача койнов отключена в этом чате"
 
 # Сообщения для банка чата
 BANK_INFO = """🏦 *Банк чата*

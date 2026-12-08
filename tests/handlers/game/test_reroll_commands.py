@@ -1,9 +1,11 @@
 """Tests for reroll action buttons and callback handling."""
 
+from datetime import timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from bot.app.models import GameResult
 from bot.handlers.game.config import ChatConfig, GameConstants
 
 
@@ -28,14 +30,18 @@ async def test_result_buttons_respect_feature_flags(
 ):
     from bot.handlers.game.commands import send_result_with_reroll_button
 
+    from bot.handlers.game.commands import current_datetime
+    from bot.handlers.game.result_keyboard_service import get_expiry_times
+
     mock_context.game = MagicMock(id=3)
-    game_result = MagicMock(winner_id=29)
+    game_result = GameResult(game_id=3, winner_id=29, year=2026, day=254, reroll_available=True)
     result_query = MagicMock()
     result_query.filter_by.return_value = result_query
     result_query.one.return_value = game_result
     mock_context.db_session.query.return_value = result_query
 
-    result_message = MagicMock(message_id=18362)
+    # Telegram отдаёт message.date как aware UTC
+    result_message = MagicMock(message_id=18362, date=current_datetime().astimezone(timezone.utc))
     mock_update.effective_chat.send_message = AsyncMock(return_value=result_message)
     config = ChatConfig(
         chat_id=mock_update.effective_chat.id,
@@ -68,7 +74,9 @@ async def test_result_buttons_respect_feature_flags(
         else []
     )
     assert callbacks == expected_callbacks
-    assert len(scheduled_coroutines) == (1 if expected_callbacks else 0)
+    expected_tasks = len(get_expiry_times(config, result_message.date)) if expected_callbacks else 0
+    assert len(scheduled_coroutines) == expected_tasks
+    assert expected_tasks == (1 if expected_callbacks else 0)
     assert mock_context.db_session.commit.called is bool(expected_callbacks)
 
 
@@ -109,7 +117,7 @@ async def test_disabled_reroll_callback_is_handled_without_service_call(
     execute_reroll.assert_not_called()
 
 
-async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awarded):
+async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awarded, give_coins_enabled=True):
     from bot.handlers.game.commands import handle_reroll_callback
     from bot.handlers.game.selection_service import SelectionResult
 
@@ -124,12 +132,20 @@ async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awa
     query.data = "reroll_1_2026_254"
     query.answer = AsyncMock()
     query.edit_message_reply_markup = AsyncMock()
+    from bot.handlers.game.commands import current_datetime
+    query.message.date = current_datetime().astimezone(timezone.utc)
     mock_update.callback_query = query
     mock_update.effective_chat.send_message = AsyncMock()
 
     config = ChatConfig(
         chat_id=mock_update.effective_chat.id,
-        constants=GameConstants(reroll_enabled=True),
+        constants=GameConstants(reroll_enabled=True, give_coins_enabled=give_coins_enabled),
+    )
+    # Состояние дня после перевыбора: кнопка перевыборов недоступна, пидор - новый.
+    mocker.patch(
+        "bot.handlers.game.result_keyboard_service.load_game_result",
+        return_value=GameResult(game_id=1, winner_id=7, original_winner_id=5,
+                                year=2026, day=254, reroll_available=False),
     )
     mocker.patch("bot.handlers.game.config.get_config", return_value=config)
     mocker.patch("bot.handlers.game.reroll_service.can_reroll", return_value=True)
@@ -151,6 +167,7 @@ async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awa
     )
 
     await handle_reroll_callback(mock_update, mock_context)
+    mock_update.last_reroll_query = query
     return mock_update.effective_chat.send_message.await_args.args[0], new_winner
 
 
@@ -179,3 +196,25 @@ async def test_reroll_message_has_no_achievements_block_when_none(mock_update, m
     assert "Новые достижения" not in text
     assert "{achievements_info}" not in text
     assert "ПЕРЕВЫБОРЫ" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reroll_keeps_give_coins_button(mock_update, mock_context, mock_game, mocker):
+    await _run_reroll_callback(mock_update, mock_context, mock_game, mocker, [])
+
+    query = mock_update.last_reroll_query
+    query.edit_message_reply_markup.assert_awaited_once()
+    reply_markup = query.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+    assert reply_markup is not None
+    assert [b.callback_data for b in reply_markup.inline_keyboard[0]] == ["givecoins_1_2026_254_7"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reroll_removes_keyboard_when_give_coins_disabled(mock_update, mock_context, mock_game, mocker):
+    await _run_reroll_callback(mock_update, mock_context, mock_game, mocker, [], give_coins_enabled=False)
+
+    query = mock_update.last_reroll_query
+    query.edit_message_reply_markup.assert_awaited_once()
+    assert query.edit_message_reply_markup.await_args.kwargs["reply_markup"] is None

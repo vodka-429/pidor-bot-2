@@ -1,15 +1,38 @@
 """Service functions for give coins button functionality."""
 import logging
-from typing import Tuple
+from typing import Optional, Set, Tuple
 
 from sqlmodel import select
 
-from bot.app.models import GiveCoinsClick
+from bot.app.models import GameResult, GiveCoinsClick
 from bot.handlers.game.coin_service import add_coins
 from bot.handlers.game.config import get_config_by_game_id
 
 # Получаем логгер для этого модуля
 logger = logging.getLogger(__name__)
+
+
+def get_day_winner_ids(db_session, game_id: int, year: int, day: int) -> Optional[Set[int]]:
+    """
+    ID пидоров дня: текущий победитель и исходный (если были перевыборы).
+
+    Returns:
+        Множество ID или None, если результата за этот день нет.
+    """
+    game_result = db_session.exec(
+        select(GameResult).where(
+            GameResult.game_id == game_id,
+            GameResult.year == year,
+            GameResult.day == day,
+        )
+    ).first()
+    if game_result is None:
+        return None
+    return {
+        user_id
+        for user_id in (game_result.winner_id, game_result.original_winner_id)
+        if user_id is not None
+    }
 
 
 def has_claimed_today(db_session, game_id: int, user_id: int, year: int, day: int) -> bool:
