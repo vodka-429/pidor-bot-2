@@ -407,10 +407,10 @@ def _set_bank(session, game, balance):
 
 def test_withdraw_hedge_rejected_when_bank_cannot_cover_reserve(env):
     session, game, players, _ = env
-    _set_bank(session, game, 10)
+    _set_bank(session, game, 20)  # лимит резерва 50% банка: 10 из 20
     table = _table(session, game, players)
-    assert _bet(session, game, players[0], table, "red", 10)[0] is True  # резерв 10, банк 0
-    assert _bet(session, game, players[1], table, "black", 10)[0] is True  # хедж: резерв 0, банк 10
+    assert _bet(session, game, players[0], table, "red", 10)[0] is True  # резерв 10, банк 10
+    assert _bet(session, game, players[1], table, "black", 10)[0] is True  # хедж: резерв 0, банк 20
     _set_bank(session, game, 5)  # банк потратился на сторону
     ok, reason, refunded = withdraw_bets(session, game.id, players[1].id, table.id)
     assert (ok, reason, refunded) == (False, "bank_limit_withdraw", 0)
@@ -423,15 +423,15 @@ def test_withdraw_hedge_rejected_when_bank_cannot_cover_reserve(env):
 
 def test_withdraw_hedge_passes_when_bank_is_enough_and_reserve_grows(env):
     session, game, players, _ = env
-    _set_bank(session, game, 10)
+    _set_bank(session, game, 20)
     table = _table(session, game, players)
-    _bet(session, game, players[0], table, "red", 10)
-    _bet(session, game, players[1], table, "black", 10)
+    assert _bet(session, game, players[0], table, "red", 10)[0] is True
+    assert _bet(session, game, players[1], table, "black", 10)[0] is True
     ok, reason, refunded = withdraw_bets(session, game.id, players[1].id, table.id)
     assert (ok, reason, refunded) == (True, "success", 10)
     session.refresh(table)
     assert table.reserve == 10
-    assert _bank(session, game) == 0
+    assert _bank(session, game) == 10
     assert get_balance(session, game.id, players[1].id) == 100
 
 
