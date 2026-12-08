@@ -130,6 +130,17 @@ def get_open_table(db_session, game_id: int) -> Optional[RouletteTable]:
     ).first()
 
 
+def get_roulette_reserve(db_session, game_id: int) -> int:
+    """Сколько койнов банка сейчас удерживается резервом открытых столов чата."""
+    rows = db_session.exec(
+        select(RouletteTable.reserve).where(
+            RouletteTable.game_id == game_id,
+            RouletteTable.status == ROULETTE_STATUS_OPEN,
+        )
+    ).all()
+    return sum(rows)
+
+
 def get_last_numbers(db_session, game_id: int, limit: int = 5) -> List[int]:
     """Последние выпавшие числа (новые первыми); отменённые пустые столы не в счёт."""
     rows = db_session.exec(

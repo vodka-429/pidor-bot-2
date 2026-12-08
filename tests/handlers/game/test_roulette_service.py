@@ -26,6 +26,7 @@ from bot.handlers.game.roulette_service import (
     field_wins,
     get_last_numbers,
     get_open_table,
+    get_roulette_reserve,
     get_table_totals,
     get_user_bets,
     get_user_chip,
@@ -628,3 +629,15 @@ def test_conservation_invariant_with_random_play(env):
         assert session.get(RouletteTable, table.id).reserve == 0
         assert _bank(session, game) >= 0
         assert _wallet_total(session, game, players) + _bank(session, game) == total_before
+
+
+def test_get_roulette_reserve_counts_only_open_tables(env):
+    session, game, players, _ = env
+    assert get_roulette_reserve(session, game.id) == 0
+    old = _table(session, game, players, status="spun", reserve=0)
+    assert old.status == "spun"
+    table = _table(session, game, players)
+    _bet(session, game, players[0], table, "n5", 5)
+    assert get_roulette_reserve(session, game.id) == 175
+    _spin(session, game, 5)
+    assert get_roulette_reserve(session, game.id) == 0

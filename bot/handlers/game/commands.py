@@ -427,6 +427,19 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             if duel_results:
                 duels_block = format_duels_block(context.db_session, duel_results)
 
+        # Казино: единственный открытый стол крутится в основном розыгрыше (не в перевыборах).
+        # Флаг не проверяем: открытый стол докручивается всегда. Сбой казино не должен ломать розыгрыш.
+        roulette_spin = None
+        from bot.handlers.game.roulette_service import spin_open_table
+        try:
+            with context.db_session.begin_nested():
+                roulette_spin = spin_open_table(
+                    context.db_session, context.game.id, cur_year, cur_day, cur_year
+                )
+        except Exception as e:
+            logger.error(f"Roulette spin failed in game {context.game.id}: {e}", exc_info=True)
+            roulette_spin = None
+
         # Вклады: выплата созревших (после дуэлей - арестованные вклады сначала разбираются).
         # Работает и при выключенном флаге: койны на вкладе не должны зависнуть.
         from datetime import date as _date, timedelta as _timedelta
@@ -487,6 +500,19 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 parse_mode="HTML"
             )
             await asyncio.sleep(config.constants.game_result_time_delay)
+
+        # Вращение рулетки: до объявления пидора дня
+        if roulette_spin is not None:
+            from bot.handlers.game.roulette_handlers import announce_roulette_spin, load_spin_names
+            try:
+                spin_names = load_spin_names(context.db_session, roulette_spin)
+                await announce_roulette_spin(
+                    context.bot, update.effective_chat.id, roulette_spin, spin_names
+                )
+            except Exception as e:
+                logger.error(f"Roulette announcement failed in game {context.game.id}: {e}")
+            if not roulette_spin.empty:
+                await asyncio.sleep(config.constants.game_result_time_delay)
 
         logger.debug("Sending stage 1 message")
         if scheduled and update.message.is_from_offline is True:
@@ -553,6 +579,11 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         # Добавить выплаты по вкладам (если были)
         if deposits_block:
             stage4_message += f"\n\n{deposits_block}"
+
+        # Пидор дня остался в минусе на рулетке
+        if roulette_spin is not None and winner.id in roulette_spin.loser_ids:
+            from bot.handlers.game.text_static import ROULETTE_PIDOR_LOST_LINE
+            stage4_message += ROULETTE_PIDOR_LOST_LINE
 
         # Добавить информацию о полученных достижениях (если есть)
         if awarded_achievements:
@@ -2883,6 +2914,13 @@ async def handle_shop_bank_callback(update: Update, context: GECallbackContext):
         response_text += BANK_INFO_DEPOSITS.format(
             amount=format_number(deposits_amount), interest=format_number(deposits_interest),
         )
+
+    # Казино: резерв выплат открытого стола тоже лежит вне свободной части банка
+    from bot.handlers.game.roulette_service import get_roulette_reserve
+    from bot.handlers.game.text_static import BANK_INFO_ROULETTE
+    roulette_reserve = get_roulette_reserve(context.db_session, context.game.id)
+    if roulette_reserve > 0:
+        response_text += BANK_INFO_ROULETTE.format(amount=format_number(roulette_reserve))
 
     await query.answer()
     await query.edit_message_text(

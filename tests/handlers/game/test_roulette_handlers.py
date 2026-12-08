@@ -415,3 +415,18 @@ async def test_announce_cancels_pending_redraw():
     await rh.announce_roulette_spin(bot, CHAT_ID, _spin(5, [(1, 5, 0)], 5), {1: "A"}, sleep=AsyncMock())
     await asyncio.sleep(0)
     assert task.cancelled() and 1 not in rh._redraw_tasks
+
+
+# ---------------------------------------------------------------- bank screen
+
+@pytest.mark.parametrize("reserve,expected", [(40, True), (0, False)])
+async def test_bank_screen_shows_casino_reserve(mock_update, mock_context, reserve, expected):
+    from bot.handlers.game.commands import handle_shop_bank_callback
+    bank = MagicMock()
+    bank.balance = 150
+    mock_update.callback_query.data = "shop_bank_123456"
+    with patch("bot.handlers.game.transfer_service.get_or_create_chat_bank", return_value=bank), \
+            patch("bot.handlers.game.roulette_service.get_roulette_reserve", return_value=reserve):
+        await handle_shop_bank_callback(mock_update, mock_context)
+    text = mock_update.callback_query.edit_message_text.call_args[1]["text"]
+    assert ("В резерве казино: 40" in text) is expected
