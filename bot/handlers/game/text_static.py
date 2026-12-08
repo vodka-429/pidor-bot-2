@@ -767,3 +767,76 @@ DEPOSIT_COLLECTED_LINE = (
 BANK_INFO_DEPOSITS = "\n\n💼 На вкладах: {amount} 💰, из них в резерве на проценты: {interest} 💰"
 COINS_PERSONAL_DEPOSIT = "\n💼 На вкладе: *{amount}* до {matures}"
 SHOP_STATUS_DEPOSIT = "💼 Вклад {amount} 🪙 до {matures}"
+
+
+# Казино: рулетка (бета, HTML)
+ROULETTE_OPEN_BUTTON = "🎡 Открыть казино"
+ROULETTE_SPIN_FRAME_DELAY = 1.5
+ROULETTE_SPIN_FRAMES = [
+    "🎡 <b>Крупье запускает колесо...</b>",
+    "🎡 Колесо раскручивается, шарик летит по кругу ⚪",
+    "🎡 Шарик замедляется и прыгает по ячейкам ⚪",
+    "🎡 Ещё пара прыжков... ⚪",
+    "🎡 Шарик замер. Крупье смотрит на колесо...",
+]
+ROULETTE_TABLE_HEADER = "🎰 <b>Казино: рулетка</b> <i>(бета)</i>"
+ROULETTE_TABLE_BANK = "🏦 Банк казино: <b>{bank}</b> 💰, держит выплаты до <b>{limit}</b> 💰"
+ROULETTE_TABLE_LAST = "🎲 Последние числа: {numbers}"
+ROULETTE_TABLE_LAST_NONE = "🎲 Последние числа: пока нет"
+ROULETTE_TABLE_BETS_HEADER = "📋 <b>Ставки на столе:</b>"
+ROULETTE_TABLE_NO_BETS = "Пока никто не ставил."
+ROULETTE_TABLE_MORE = "…и ещё {count} полей"
+ROULETTE_TABLE_HINT = (
+    "Выбери фишку и жми на поле. Колесо крутится на следующем розыгрыше пидора дня. "
+    "Ставки можно снять до вращения."
+)
+ROULETTE_TABLE_CLOSED = "🎰 <b>Казино: рулетка</b> <i>(бета)</i>\n\n🔒 Стол закрыт, ставки больше не принимаются."
+ROULETTE_RESULT_NUMBER = "🎡 Выпало: <b>{number}</b> {color}"
+ROULETTE_WINNERS_HEADER = "🏆 <b>Выиграли:</b>"
+ROULETTE_WIN_LINE = "{user} +{net} 🪙"
+ROULETTE_LOSERS_HEADER = "😔 <b>Не повезло:</b>"
+ROULETTE_LOSE_LINE = "{user} −{net} 🪙"
+ROULETTE_EVEN_LINE = "🤝 При своих: {users}"
+ROULETTE_ZERO_TEXT = "🟢 Зеро! Все внешние ставки уходят казино."
+ROULETTE_HOUSE_LINE_PLUS = "🏦 Казино в плюсе: +{net} 💰 в банк чата"
+ROULETTE_HOUSE_LINE_MINUS = "🏦 Казино в минусе: −{net} 💰 из банка чата"
+ROULETTE_HOUSE_LINE_ZERO = "🏦 Казино при своих"
+ROULETTE_PIDOR_LOST_LINE = "\n\n🎰 И проигрался в рулетку, и пидором стал - не день, а подарок."
+ROULETTE_COLORS = {"red": "🔴", "black": "⚫", "green": "🟢"}
+
+ROULETTE_FIELD_NAMES = {
+    "red": "🔴 Красное",
+    "black": "⚫ Чёрное",
+    "even": "Чёт",
+    "odd": "Нечет",
+    "low": "1–18",
+    "high": "19–36",
+    "d1": "1–12",
+    "d2": "13–24",
+    "d3": "25–36",
+}
+
+ROULETTE_TOAST_BET = "Ставка {amount} на {field} · баланс {balance} · на столе {user_total}/{limit}"
+ROULETTE_TOAST_BET_CAPPED = (
+    "Ставка уменьшена до {amount} (на число не больше {number_max}) на {field} · "
+    "баланс {balance} · на столе {user_total}/{limit}"
+)
+ROULETTE_TOAST_CHIP = "Фишка: {chip} 🪙"
+ROULETTE_TOAST_WITHDRAWN = "Ставки сняты: {amount} 🪙 вернулись в кошелёк"
+ROULETTE_MY_BETS = "Твои ставки:\n{bets}\nВсего {total} 🪙 из {limit}"
+ROULETTE_MY_BETS_NONE = "Ты пока ничего не ставил"
+ROULETTE_ERROR_DISABLED = "❌ Рулетка отключена в этом чате"
+ROULETTE_ERROR_NOT_REGISTERED = "❌ Ты не в игре. Сначала /pidoreg"
+ROULETTE_ERROR_TABLE_CLOSED = "❌ Стол уже закрыт"
+ROULETTE_ERROR_NUMBER_LIMIT = "❌ На одно число не больше {number_max} 🪙"
+ROULETTE_ERROR_PLAYER_LIMIT = "❌ За стол не больше {limit} 🪙 на игрока"
+ROULETTE_ERROR_INSUFFICIENT = "❌ Не хватает койнов на фишку"
+ROULETTE_ERROR_BANK_LIMIT = "❌ Казино не потянет такую выплату: резерв стола ограничен банком"
+ROULETTE_ERROR_NOTHING_TO_WITHDRAW = "У тебя нет ставок на этом столе"
+ROULETTE_ERROR_ALREADY_OPEN = "❌ Стол уже открыт"
+ROULETTE_ERROR_WINDOW_CLOSED = "❌ Казино открывается в течение часа после розыгрыша"
+ROULETTE_ERROR_TABLE_LIMIT = "❌ На этот игровой день стол уже был"
+ROULETTE_ERROR_GENERIC = "❌ Не получилось"
+
+# Рулетка в банке (MarkdownV2)
+BANK_INFO_ROULETTE = "\n\n🎰 В резерве казино: {amount} 💰"
