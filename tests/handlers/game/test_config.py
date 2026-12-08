@@ -455,3 +455,63 @@ def test_feature_flag_disable_all_shop_features():
         if os.path.exists(temp_path):
             os.unlink(temp_path)
         config_module._global_config = None
+
+
+ROULETTE_OVERRIDES = {
+    'roulette_enabled': True,
+    'roulette_same_day': True,
+    'roulette_tables_per_day': 2,
+    'roulette_open_window_minutes': 30,
+    'roulette_chips': [1, 3],
+    'roulette_default_chip': 3,
+    'roulette_number_max_per_player': 4,
+    'roulette_player_max_per_table': 40,
+    'roulette_reserve_max_percent': 30,
+}
+
+
+def test_roulette_defaults():
+    constants = GameConstants()
+    assert constants.roulette_enabled is False
+    assert constants.roulette_same_day is False
+    assert constants.roulette_tables_per_day == 1
+    assert constants.roulette_open_window_minutes == 60
+    assert constants.roulette_chips == [2, 5, 10, 20]
+    assert constants.roulette_default_chip == 5
+    assert constants.roulette_number_max_per_player == 5
+    assert constants.roulette_player_max_per_table == 50
+    assert constants.roulette_reserve_max_percent == 50
+    assert GameConstants().roulette_chips is not constants.roulette_chips
+
+
+def test_roulette_chat_overrides_apply_for_every_key(tmp_path, monkeypatch, reset_global_config):
+    path = tmp_path / 'game-config.json'
+    path.write_text(json.dumps({
+        'enabled_chats': [-1003932067905],
+        'chat_overrides': {'-1003932067905': ROULETTE_OVERRIDES},
+    }))
+    monkeypatch.setenv('GAME_CONFIG_PATH', str(path))
+    constants = get_config(-1003932067905).constants
+    for key, value in ROULETTE_OVERRIDES.items():
+        assert getattr(constants, key) == value, key
+    other = get_config(-100999).constants
+    assert other.roulette_enabled is False
+    assert other.roulette_chips == [2, 5, 10, 20]
+
+
+def test_roulette_defaults_from_config_file(tmp_path, monkeypatch, reset_global_config):
+    path = tmp_path / 'game-config.json'
+    path.write_text(json.dumps({'enabled_chats': [-1001], 'defaults': ROULETTE_OVERRIDES}))
+    monkeypatch.setenv('GAME_CONFIG_PATH', str(path))
+    constants = get_config(-1001).constants
+    for key, value in ROULETTE_OVERRIDES.items():
+        assert getattr(constants, key) == value, key
+    constants.roulette_chips.append(99)
+    assert get_config(-1001).constants.roulette_chips == [1, 3]
+
+
+def test_example_config_has_all_roulette_keys():
+    with open(os.path.join(os.path.dirname(__file__), '..', '..', '..', 'game_config.example.json')) as f:
+        defaults = json.load(f)['defaults']
+    for key in ROULETTE_OVERRIDES:
+        assert key in defaults, key
