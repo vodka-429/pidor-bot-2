@@ -1,5 +1,4 @@
 """Service functions for reroll (перевыборы) functionality."""
-import asyncio
 import logging
 import random
 from datetime import date
@@ -188,36 +187,3 @@ def execute_reroll(
 
     return old_winner, new_winner, selection_result, awarded_achievements
 
-
-async def remove_reroll_button_after_timeout(
-    bot,
-    chat_id: int,
-    message_id: int,
-    delay_minutes: int | None = None
-):
-    """
-    Удалить кнопку перевыбора через указанное время.
-
-    Args:
-        bot: Экземпляр бота
-        chat_id: ID чата
-        message_id: ID сообщения с кнопкой
-        delay_minutes: Задержка в минутах (если None, берётся из конфигурации)
-    """
-    # Если задержка не указана, получаем из конфигурации
-    if delay_minutes is None:
-        from bot.handlers.game.config import get_config
-        config = get_config(chat_id)
-        delay_minutes = config.constants.reroll_timeout_minutes
-
-    await asyncio.sleep(delay_minutes * 60)
-    try:
-        await bot.edit_message_reply_markup(
-            chat_id=chat_id,
-            message_id=message_id,
-            reply_markup=None
-        )
-        logger.info(f"Removed reroll button from message {message_id} in chat {chat_id}")
-    except Exception as e:
-        # Сообщение могло быть удалено или кнопка уже убрана
-        logger.debug(f"Could not remove reroll button: {e}")

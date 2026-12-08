@@ -12,6 +12,7 @@ from bot.handlers.game.changelog_service import (
     COIN_DUEL_RELEASE_ID,
     CURRENT_RELEASE_ID,
     DEPOSIT_RELEASE_ID,
+    GIVE_COINS_AFTER_REROLL_RELEASE_ID,
     RANDOM_START_RELEASE_ID,
     RELEASES,
     TELEGRAM_MESSAGE_LIMIT,
@@ -19,6 +20,7 @@ from bot.handlers.game.changelog_service import (
     build_coin_duel_changelog_html,
     build_current_changelog_html,
     build_deposit_changelog_html,
+    build_give_coins_after_reroll_changelog_html,
     select_releases,
     send_current_changelog,
 )
@@ -59,7 +61,7 @@ def sent_texts(chat):
     return [call.args[0] for call in chat.send_message.await_args_list]
 
 
-ALL_ON = dict(changelog_enabled=True, random_start_enabled=True, duel_enabled=True)
+ALL_ON = dict(changelog_enabled=True, give_coins_enabled=False, random_start_enabled=True, duel_enabled=True)
 
 
 @pytest.mark.unit
@@ -68,10 +70,10 @@ def test_select_releases_filters_by_enabled_and_sorts_fresh_first():
         assert ids(select_releases(GameConstants(**ALL_ON))) == [
             COIN_DUEL_RELEASE_ID, RANDOM_START_RELEASE_ID, CURRENT_RELEASE_ID,
         ]
-        assert ids(select_releases(GameConstants(changelog_enabled=True, random_start_enabled=True))) == [
+        assert ids(select_releases(GameConstants(changelog_enabled=True, give_coins_enabled=False, random_start_enabled=True))) == [
             RANDOM_START_RELEASE_ID, CURRENT_RELEASE_ID,
         ]
-        assert ids(select_releases(GameConstants(changelog_enabled=True, duel_enabled=True))) == [
+        assert ids(select_releases(GameConstants(changelog_enabled=True, give_coins_enabled=False, duel_enabled=True))) == [
             COIN_DUEL_RELEASE_ID, CURRENT_RELEASE_ID,
         ]
 
@@ -131,7 +133,7 @@ async def test_pidor_sends_new_release_after_previous_were_seen():
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
         game, chat, update, context, config = make_env(
-            session, GameConstants(changelog_enabled=True, random_start_enabled=True),
+            session, GameConstants(changelog_enabled=True, give_coins_enabled=False, random_start_enabled=True),
         )
         with at(LATEST), patch('bot.handlers.game.changelog_service.get_config', return_value=config):
             assert await send_current_changelog(update, context, True)
@@ -183,7 +185,7 @@ async def test_long_changelog_is_split_on_release_boundaries():
     engine = create_engine('sqlite://')
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        game, chat, update, context, config = make_env(session, GameConstants(changelog_enabled=True))
+        game, chat, update, context, config = make_env(session, GameConstants(changelog_enabled=True, give_coins_enabled=False))
         with at(LATEST), patch.object(changelog_service, 'RELEASES', registry), \
                 patch('bot.handlers.game.changelog_service.get_config', return_value=config):
             assert await send_current_changelog(update, context, True)
@@ -203,7 +205,7 @@ async def test_footer_goes_to_own_message_when_it_does_not_fit():
     engine = create_engine('sqlite://')
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        game, chat, update, context, config = make_env(session, GameConstants(changelog_enabled=True))
+        game, chat, update, context, config = make_env(session, GameConstants(changelog_enabled=True, give_coins_enabled=False))
         with at(LATEST), patch.object(changelog_service, 'RELEASES', registry), \
                 patch('bot.handlers.game.changelog_service.get_config', return_value=config):
             assert await send_current_changelog(update, context, True)
@@ -245,7 +247,7 @@ async def test_failed_announcement_can_be_retried():
         update = SimpleNamespace(effective_chat=chat)
         context = SimpleNamespace(db_session=session, game=game)
         config = ChatConfig(chat_id=game.chat_id, constants=GameConstants(
-            changelog_enabled=True, random_start_enabled=True,
+            changelog_enabled=True, give_coins_enabled=False, random_start_enabled=True,
         ))
         with at(LATEST), patch('bot.handlers.game.changelog_service.get_config', return_value=config):
             with pytest.raises(RuntimeError, match='send failed'):
@@ -273,7 +275,7 @@ async def test_changelog_is_sent_once_automatically_and_available_manually():
         config = ChatConfig(
             chat_id=-1001,
             constants=GameConstants(
-                changelog_enabled=True,
+                changelog_enabled=True, give_coins_enabled=False,
                 coin_rain_enabled=True,
                 custom_phrase_enabled=True,
                 telegram_title_enabled=True,
@@ -312,8 +314,8 @@ def test_changelog_only_mentions_features_enabled_in_chat():
 @pytest.mark.unit
 def test_deposit_release_is_visible_only_where_flag_is_on():
     with at(LATEST):
-        enabled = ids(select_releases(GameConstants(changelog_enabled=True, deposit_enabled=True)))
-        disabled = ids(select_releases(GameConstants(changelog_enabled=True)))
+        enabled = ids(select_releases(GameConstants(changelog_enabled=True, give_coins_enabled=False, deposit_enabled=True)))
+        disabled = ids(select_releases(GameConstants(changelog_enabled=True, give_coins_enabled=False)))
         assert DEPOSIT_RELEASE_ID in enabled
         assert DEPOSIT_RELEASE_ID not in disabled
 
@@ -326,3 +328,22 @@ def test_deposit_changelog_text():
     assert '/pidornews' not in html
     assert '—' not in html
     assert 'после обновления' not in html.lower()
+
+
+@pytest.mark.unit
+def test_give_coins_after_reroll_release_follows_flag():
+    with at(LATEST):
+        enabled = ids(select_releases(GameConstants(changelog_enabled=True, give_coins_enabled=True)))
+        disabled = ids(select_releases(GameConstants(changelog_enabled=True, give_coins_enabled=False)))
+    assert enabled[0] == GIVE_COINS_AFTER_REROLL_RELEASE_ID
+    assert GIVE_COINS_AFTER_REROLL_RELEASE_ID not in disabled
+
+
+@pytest.mark.unit
+def test_give_coins_after_reroll_changelog_text():
+    html = build_give_coins_after_reroll_changelog_html(GameConstants(give_coins_winner_amount=3))
+    assert 'Дайте койнов' in html
+    assert '+3' in html
+    assert 'и исходный, и новый' in html
+    assert '/pidornews' not in html
+    assert '—' not in html

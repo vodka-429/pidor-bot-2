@@ -15,6 +15,7 @@ RANDOM_START_RELEASE_ID = "2026-10-random-start"
 COIN_DUEL_RELEASE_ID = "2026-10-coin-duel"
 DOUBLE_CHANCE_PRICE_RELEASE_ID = "2026-10-double-chance-price"
 DEPOSIT_RELEASE_ID = "2026-10-deposits"
+GIVE_COINS_AFTER_REROLL_RELEASE_ID = "2026-12-give-coins-after-reroll"
 
 # Окно "свежести" релиза и минимальный размер набора новостей.
 CHANGELOG_WINDOW_DAYS = 30
@@ -120,6 +121,15 @@ def build_deposit_changelog_html(constants: GameConstants) -> str:
     )
 
 
+def build_give_coins_after_reroll_changelog_html(constants: GameConstants) -> str:
+    return (
+        "💰 <b>«Дайте койнов» после перевыборов</b>\n\n"
+        "Кнопка больше не пропадает после перевыборов, "
+        f"а +{constants.give_coins_winner_amount} получают оба пидора дня - "
+        "и исходный, и новый."
+    )
+
+
 RELEASES = [
     Release(
         id=CURRENT_RELEASE_ID,
@@ -152,6 +162,12 @@ RELEASES = [
         released_on=date(2026, 10, 24),
         is_enabled=lambda constants: constants.deposit_enabled,
         build_html=build_deposit_changelog_html,
+    ),
+    Release(
+        id=GIVE_COINS_AFTER_REROLL_RELEASE_ID,
+        released_on=date(2026, 12, 9),
+        is_enabled=lambda constants: constants.give_coins_enabled,
+        build_html=build_give_coins_after_reroll_changelog_html,
     ),
 ]
 

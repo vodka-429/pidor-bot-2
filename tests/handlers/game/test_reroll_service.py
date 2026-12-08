@@ -1,13 +1,13 @@
 """Tests for reroll service functionality."""
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 
 from bot.handlers.game.reroll_service import (
     can_reroll,
     execute_reroll,
-    remove_reroll_button_after_timeout
 )
+from bot.handlers.game.result_keyboard_service import refresh_result_keyboard_after
 from bot.handlers.game.config import GameConstants
 from bot.app.models import GameResult, TGUser
 
@@ -334,20 +334,34 @@ def test_execute_reroll_raises_error_when_old_winner_not_found(mock_db_session, 
             execute_reroll(mock_db_session, game_id, year, day, initiator_id, sample_players, current_date)
 
 
+def _expired_reroll_session_factory(game_result):
+    session = MagicMock()
+    session.__enter__ = MagicMock(return_value=session)
+    session.__exit__ = MagicMock(return_value=False)
+    session.exec.return_value.first.return_value = game_result
+    return lambda: session
+
+
 @pytest.mark.asyncio
-async def test_remove_reroll_button_after_timeout_removes_button():
-    """Test remove_reroll_button_after_timeout removes button after delay."""
-    # Setup
+async def test_reroll_timeout_removes_expired_buttons():
+    """Timer redraws the keyboard; with all buttons expired it is removed."""
+    from bot.handlers.game.commands import current_datetime
+    from bot.handlers.game.config import ChatConfig
+
     mock_bot = MagicMock()
     mock_bot.edit_message_reply_markup = AsyncMock()
     chat_id = 123456
     message_id = 789
-    delay_minutes = 0.001  # Very short delay for testing
+    game_result = GameResult(game_id=1, winner_id=2, year=2026, day=10, reroll_available=True)
+    sent_at = current_datetime() - timedelta(minutes=_default_constants.reroll_timeout_minutes + 1)
+    config = ChatConfig(chat_id=chat_id, constants=GameConstants())
 
-    # Execute
-    await remove_reroll_button_after_timeout(mock_bot, chat_id, message_id, delay_minutes)
+    with patch('bot.handlers.game.config.get_config', return_value=config):
+        await refresh_result_keyboard_after(
+            mock_bot, chat_id, message_id, 1, 2026, 10, sent_at, 0,
+            session_factory=_expired_reroll_session_factory(game_result),
+        )
 
-    # Verify
     mock_bot.edit_message_reply_markup.assert_called_once_with(
         chat_id=chat_id,
         message_id=message_id,
@@ -356,19 +370,24 @@ async def test_remove_reroll_button_after_timeout_removes_button():
 
 
 @pytest.mark.asyncio
-async def test_remove_reroll_button_handles_exception():
-    """Test remove_reroll_button_after_timeout handles exceptions gracefully."""
-    # Setup
+async def test_reroll_timeout_handles_exception():
+    """Timer swallows Telegram errors (message deleted, etc.)."""
+    from bot.handlers.game.commands import current_datetime
+    from bot.handlers.game.config import ChatConfig
+
     mock_bot = MagicMock()
     mock_bot.edit_message_reply_markup = AsyncMock(side_effect=Exception("Message deleted"))
-    chat_id = 123456
-    message_id = 789
-    delay_minutes = 0.001
+    game_result = GameResult(game_id=1, winner_id=2, year=2026, day=10, reroll_available=True)
+    sent_at = current_datetime() - timedelta(hours=1)
+    config = ChatConfig(chat_id=123456, constants=GameConstants())
 
     # Execute - should not raise exception
-    await remove_reroll_button_after_timeout(mock_bot, chat_id, message_id, delay_minutes)
+    with patch('bot.handlers.game.config.get_config', return_value=config):
+        await refresh_result_keyboard_after(
+            mock_bot, 123456, 789, 1, 2026, 10, sent_at, 0,
+            session_factory=_expired_reroll_session_factory(game_result),
+        )
 
-    # Verify the call was attempted
     mock_bot.edit_message_reply_markup.assert_called_once()
 
 

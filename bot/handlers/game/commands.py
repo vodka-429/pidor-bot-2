@@ -177,7 +177,7 @@ async def send_result_with_reroll_button(
     cur_day: int
 ):
     """
-    Отправить финальное сообщение с разрешёнными кнопками и таймером на их удаление.
+    Отправить финальное сообщение с живыми кнопками и таймерами на перерисовку клавиатуры.
 
     Args:
         update: Telegram Update объект
@@ -186,37 +186,22 @@ async def send_result_with_reroll_button(
         cur_year: Текущий год
         cur_day: Текущий день года
     """
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-    from bot.handlers.game.text_static import get_reroll_messages, GIVE_COINS_BUTTON_TEXT
-    from bot.handlers.game.reroll_service import remove_reroll_button_after_timeout
+    from telegram import InlineKeyboardMarkup
+    from bot.handlers.game.result_keyboard_service import (
+        get_expiry_times, get_live_buttons, refresh_result_keyboard_after,
+    )
     from bot.handlers.game.config import get_config
 
     # Получаем конфигурацию для чата
     config = get_config(update.effective_chat.id)
-    reroll_msgs = get_reroll_messages(config)
 
-    # Получаем ID победителя для передачи в callback кнопки "Дайте койнов"
     game_result = context.db_session.query(GameResult).filter_by(
         game_id=context.game.id, year=cur_year, day=cur_day
     ).one()
-    winner_id = game_result.winner_id
 
-    # Создаём только те кнопки, которые разрешены для этого чата.
-    action_buttons = []
-    if config.constants.reroll_enabled:
-        action_buttons.append(
-            InlineKeyboardButton(
-                reroll_msgs['button_text'],
-                callback_data=f"reroll_{context.game.id}_{cur_year}_{cur_day}"
-            )
-        )
-    if config.constants.give_coins_enabled:
-        action_buttons.append(
-            InlineKeyboardButton(
-                GIVE_COINS_BUTTON_TEXT,
-                callback_data=f"givecoins_{context.game.id}_{cur_year}_{cur_day}_{winner_id}"
-            )
-        )
+    # Клавиатура строится из живых кнопок: включены в чате, доступны и не истекли.
+    now = current_datetime()
+    action_buttons = get_live_buttons(game_result, config, sent_at=now, now=now)
     action_keyboard = InlineKeyboardMarkup([action_buttons]) if action_buttons else None
 
     # Отправляем финальное сообщение с доступными действиями
@@ -227,16 +212,24 @@ async def send_result_with_reroll_button(
     )
 
     if action_buttons:
-        # Сохраняем ID сообщения для удаления кнопок по таймауту
+        # Сохраняем ID сообщения для перерисовки кнопок по таймауту
         game_result.reroll_message_id = result_message.message_id
         context.db_session.commit()
 
-        asyncio.create_task(remove_reroll_button_after_timeout(
-            context.bot,
-            update.effective_chat.id,
-            result_message.message_id,
-            delay_minutes=config.constants.reroll_timeout_minutes
-        ))
+        # TTL кнопок считаем от даты сообщения в Telegram (aware UTC).
+        sent_at = result_message.date if isinstance(result_message.date, datetime) else now
+        for expires_at in get_expiry_times(config, sent_at):
+            delay_seconds = max(0.0, (expires_at - as_utc(current_datetime())).total_seconds()) + 1
+            asyncio.create_task(refresh_result_keyboard_after(
+                context.bot,
+                update.effective_chat.id,
+                result_message.message_id,
+                context.game.id,
+                cur_year,
+                cur_day,
+                sent_at,
+                delay_seconds,
+            ))
 
     logger.info(
         f"Sent result message with {len(action_buttons)} action button(s), "
@@ -2426,8 +2419,21 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
     # Отправляем уведомление о перевыборе
     await query.answer(reroll_msgs['success_notification'], show_alert=True)
 
-    # Удаляем кнопку из сообщения
-    await query.edit_message_reply_markup(reply_markup=None)
+    # Перерисовываем клавиатуру: перевыборы уже недоступны, остальные живые кнопки остаются
+    from bot.handlers.game.result_keyboard_service import (
+        build_result_keyboard, load_game_result, safe_edit_reply_markup,
+    )
+    try:
+        game_result = load_game_result(context.db_session, game_id, year, day)
+        keyboard = (
+            build_result_keyboard(game_result, config, query.message.date, current_datetime())
+            if game_result is not None else None
+        )
+    except Exception as e:
+        # Не смогли собрать клавиатуру - убираем её целиком, как раньше.
+        logger.error(f"Failed to build result keyboard after reroll: {e}")
+        keyboard = None
+    await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
 
     # Объявляем результат перевыбора
     from html import escape as html_escape
@@ -2509,12 +2515,16 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
 @ensure_game
 async def handle_give_coins_callback(update: Update, context: GECallbackContext):
     """Обработчик нажатия кнопки 'Дайте койнов'."""
-    from bot.handlers.game.give_coins_service import has_claimed_today, claim_coins
+    from bot.handlers.game.give_coins_service import (
+        has_claimed_today, claim_coins, get_day_winner_ids
+    )
     from bot.handlers.game.text_static import (
         GIVE_COINS_SUCCESS,
         GIVE_COINS_ALREADY_CLAIMED,
+        GIVE_COINS_ERROR_DISABLED,
         GIVE_COINS_ERROR_NOT_REGISTERED
     )
+    from bot.handlers.game.config import get_config
 
     query = update.callback_query
 
@@ -2524,6 +2534,12 @@ async def handle_give_coins_callback(update: Update, context: GECallbackContext)
 
     logger.info(f"Give coins callback from user {query.from_user.id} in chat {update.effective_chat.id}")
     logger.info(f"Callback data: {query.data}")
+
+    # Старая кнопка может остаться в чате после отключения фичи.
+    if not get_config(update.effective_chat.id).constants.give_coins_enabled:
+        await query.answer(GIVE_COINS_ERROR_DISABLED, show_alert=True)
+        logger.info(f"Give coins is disabled for chat {update.effective_chat.id}")
+        return
 
     # Парсим callback_data: givecoins_{game_id}_{year}_{day}_{winner_id}
     parts = query.data.split('_')
@@ -2554,8 +2570,12 @@ async def handle_give_coins_callback(update: Update, context: GECallbackContext)
         logger.info(f"User {context.tg_user.id} already claimed coins today ({year}-{day})")
         return
 
-    # Определяем, является ли игрок пидором дня
-    is_winner = context.tg_user.id == winner_id
+    # Пидоры дня - текущий и исходный (если были перевыборы).
+    # Без результата за день доверяем winner_id из callback.
+    winner_ids = get_day_winner_ids(context.db_session, game_id, year, day)
+    if winner_ids is None:
+        winner_ids = {winner_id}
+    is_winner = context.tg_user.id in winner_ids
 
     # Получаем койны
     success, amount = claim_coins(
