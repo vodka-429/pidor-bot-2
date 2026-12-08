@@ -1,6 +1,6 @@
 """Отрисовка стола рулетки: текст (HTML) и клавиатура."""
 from html import escape as html_escape
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -104,6 +104,11 @@ def _label(title: str, totals: Dict[str, int], code: str, sep: str = " · ") -> 
     return f"{title}{sep}{total}" if total > 0 else title
 
 
+# Цвет кнопки (Bot API 9.4, поле style): красные числа красятся, зеро зелёное,
+# чёрные остаются в стиле клиента. Старые клиенты покажут кнопки без цвета.
+BUTTON_STYLE_BY_COLOR: Dict[str, Optional[str]] = {"red": "danger", "green": "success", "black": None}
+
+
 def build_table_keyboard(
     table_id: int,
     totals: Dict[str, int],
@@ -112,20 +117,23 @@ def build_table_keyboard(
     """Компактная клавиатура стола: числа без эмодзи, чтобы шесть кнопок в ряд не обрезались
     на телефоне; суммы по полю показываются, только если они больше нуля."""
 
-    def button(title: str, code: str, sep: str = " · ") -> InlineKeyboardButton:
-        return InlineKeyboardButton(_label(title, totals, code, sep), callback_data=f"rl_{table_id}_{code}")
+    def button(title: str, code: str, sep: str = " · ", style: Optional[str] = None) -> InlineKeyboardButton:
+        return InlineKeyboardButton(
+            _label(title, totals, code, sep), callback_data=f"rl_{table_id}_{code}", style=style
+        )
 
     def plain(title: str, code: str) -> InlineKeyboardButton:
         return InlineKeyboardButton(title, callback_data=f"rl_{table_id}_{code}")
 
     rows = [
-        [button("🔴", "red"), button("⚫", "black"), button("🟢 0", "n0")],
+        [button("🔴", "red"), button("⚫", "black"), button("🟢 0", "n0", style=BUTTON_STYLE_BY_COLOR["green"])],
         [button("Чёт", "even"), button("Нечет", "odd"), button("1–18", "low"), button("19–36", "high")],
         [button("1–12", "d1"), button("13–24", "d2"), button("25–36", "d3")],
     ]
     for start in range(1, 37, 6):
         rows.append([
-            button(str(n), f"n{n}", sep="·") for n in range(start, start + 6)
+            button(str(n), f"n{n}", sep="·", style=BUTTON_STYLE_BY_COLOR[number_color(n)])
+            for n in range(start, start + 6)
         ])
     rows.append([plain(f"🪙{chip}", f"c{chip}") for chip in chips])
     rows.append([
