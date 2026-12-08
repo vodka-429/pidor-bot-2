@@ -150,7 +150,7 @@ async def test_bet_toast_and_single_redraw_for_series(env):
     call = bot.edit_message_text.await_args
     assert call.kwargs["chat_id"] == CHAT_ID and call.kwargs["message_id"] == 500
     labels = [b.text for row in call.kwargs["reply_markup"].inline_keyboard for b in row]
-    assert "🔴 Красное · 15" in labels
+    assert "🔴 · 15" in labels
     assert "Красное: u0 15" in call.args[0]
 
 
