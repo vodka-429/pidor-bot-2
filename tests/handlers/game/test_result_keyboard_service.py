@@ -6,11 +6,12 @@ import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
 from telegram import InlineKeyboardButton
 
-from bot.app.models import Game, GameResult, TGUser
+from bot.app.models import Game, GameResult, RouletteTable, TGUser
 from bot.handlers.game.commands import current_datetime
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.result_keyboard_service import (
     RESULT_BUTTONS,
+    ROULETTE_OPEN_SPEC,
     ResultButtonSpec,
     build_result_keyboard,
     get_expiry_times,
@@ -121,7 +122,7 @@ def test_expiry_times_are_unique_and_sorted():
 
     # Обе стандартные кнопки живут reroll_timeout_minutes - один момент.
     assert get_expiry_times(make_config(), now) == [now + timedelta(minutes=TTL)]
-    assert len(RESULT_BUTTONS) == 2
+    assert len(RESULT_BUTTONS) == 3
 
 
 def test_expiry_times_skip_disabled_buttons():
@@ -211,3 +212,94 @@ async def test_refresh_without_game_result_does_nothing(db):
     await _refresh(engine, bot, game_id, current_datetime(), day=1)
 
     bot.edit_message_reply_markup.assert_not_called()
+
+
+# ---------------------------------------------------------------- казино
+
+def test_casino_button_hidden_when_flag_off():
+    now = current_datetime()
+    keyboard = build_result_keyboard(make_result(), make_config(), now, now)
+    assert all("rlopen" not in cb for row in keyboard.inline_keyboard for cb in callbacks(row))
+
+
+def test_casino_button_in_separate_row_for_detached_result():
+    now = current_datetime()
+    keyboard = build_result_keyboard(make_result(), make_config(roulette_enabled=True), now, now)
+    assert [callbacks(row) for row in keyboard.inline_keyboard] == [
+        ["reroll_3_2026_254", "givecoins_3_2026_254_29"],
+        ["rlopen_3_2026_254"],
+    ]
+    assert keyboard.inline_keyboard[1][0].text == "🎡 Открыть казино"
+
+
+def test_casino_button_ttl_is_independent_of_reroll_ttl():
+    now = current_datetime()
+    config = make_config(roulette_enabled=True)
+    after_reroll_ttl = now + timedelta(minutes=TTL + 1)
+    keyboard = build_result_keyboard(make_result(), config, now, after_reroll_ttl)
+    assert [callbacks(row) for row in keyboard.inline_keyboard] == [["rlopen_3_2026_254"]]
+    assert build_result_keyboard(make_result(), config, now, now + timedelta(minutes=59)) is not None
+    assert build_result_keyboard(make_result(), config, now, now + timedelta(minutes=60)) is None
+    assert get_expiry_times(config, now) == [
+        now + timedelta(minutes=TTL), now + timedelta(minutes=60),
+    ]
+
+
+def test_casino_ttl_follows_config_window():
+    config = make_config(roulette_enabled=True, roulette_open_window_minutes=30)
+    now = current_datetime()
+    assert ROULETTE_OPEN_SPEC.ttl_minutes(config.constants) == 30
+    assert build_result_keyboard(make_result(), config, now, now + timedelta(minutes=31)) is None
+
+
+def test_casino_only_button_when_others_disabled_fits_one_row():
+    now = current_datetime()
+    config = make_config(roulette_enabled=True, reroll_enabled=False, give_coins_enabled=False)
+    keyboard = build_result_keyboard(make_result(), config, now, now)
+    assert [callbacks(row) for row in keyboard.inline_keyboard] == [["rlopen_3_2026_254"]]
+
+
+def test_casino_button_disappears_once_table_exists(db):
+    engine, (game_id, winner_id, _) = db
+    config = make_config(roulette_enabled=True)
+    now = current_datetime()
+    with Session(engine) as session:
+        result = session.exec(select(GameResult)).one()
+        keyboard = build_result_keyboard(result, config, now, now)
+        assert f"rlopen_{game_id}_2026_254" in [
+            cb for row in keyboard.inline_keyboard for cb in callbacks(row)
+        ]
+        session.add(RouletteTable(
+            game_id=game_id, opener_id=winner_id, opened_year=2026, opened_day=254, status="spun"))
+        session.commit()
+        keyboard = build_result_keyboard(result, config, now, now)
+        assert [callbacks(row) for row in keyboard.inline_keyboard] == [
+            [f"reroll_{game_id}_2026_254", f"givecoins_{game_id}_2026_254_{winner_id}"],
+        ]
+
+
+def test_casino_button_hidden_while_another_table_is_open(db):
+    engine, (game_id, winner_id, _) = db
+    config = make_config(roulette_enabled=True, reroll_enabled=False, give_coins_enabled=False)
+    now = current_datetime()
+    with Session(engine) as session:
+        session.add(RouletteTable(
+            game_id=game_id, opener_id=winner_id, opened_year=2026, opened_day=253, status="open"))
+        session.commit()
+        result = session.exec(select(GameResult)).one()
+        assert build_result_keyboard(result, config, now, now) is None
+
+
+@pytest.mark.asyncio
+async def test_refresh_after_reroll_ttl_keeps_casino_button(db):
+    engine, (game_id, winner_id, _) = db
+    bot = _bot()
+    with patch_config(roulette_enabled=True):
+        await _refresh(engine, bot, game_id, current_datetime() - timedelta(minutes=TTL))
+    markup = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+    assert [callbacks(row) for row in markup.inline_keyboard] == [[f"rlopen_{game_id}_2026_254"]]
+
+
+def patch_config(**overrides):
+    from unittest.mock import patch
+    return patch('bot.handlers.game.config.get_config', return_value=make_config(**overrides))

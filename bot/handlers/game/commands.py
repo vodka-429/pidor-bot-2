@@ -186,9 +186,8 @@ async def send_result_with_reroll_button(
         cur_year: Текущий год
         cur_day: Текущий день года
     """
-    from telegram import InlineKeyboardMarkup
     from bot.handlers.game.result_keyboard_service import (
-        get_expiry_times, get_live_buttons, refresh_result_keyboard_after,
+        build_result_keyboard, get_expiry_times, get_live_buttons, refresh_result_keyboard_after,
     )
     from bot.handlers.game.config import get_config
 
@@ -202,7 +201,7 @@ async def send_result_with_reroll_button(
     # Клавиатура строится из живых кнопок: включены в чате, доступны и не истекли.
     now = current_datetime()
     action_buttons = get_live_buttons(game_result, config, sent_at=now, now=now)
-    action_keyboard = InlineKeyboardMarkup([action_buttons]) if action_buttons else None
+    action_keyboard = build_result_keyboard(game_result, config, sent_at=now, now=now)
 
     # Отправляем финальное сообщение с доступными действиями
     result_message = await update.effective_chat.send_message(
