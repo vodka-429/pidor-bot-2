@@ -103,3 +103,12 @@ def test_titles_and_closed_text():
     assert field_title("black") == "⚫ Чёрное"
     assert field_title("n8") == "⚫ 8"
     assert "закрыт" in render_closed_table_text()
+
+
+def test_number_buttons_are_colored_by_wheel():
+    buttons = {b.callback_data: b for b in _flat(build_table_keyboard(7, {}))}
+    assert buttons["rl_7_n1"].style == "danger"
+    assert buttons["rl_7_n36"].style == "danger"
+    assert buttons["rl_7_n2"].style is None
+    assert buttons["rl_7_n0"].style == "success"
+    assert buttons["rl_7_red"].style is None
