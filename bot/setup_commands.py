@@ -30,6 +30,7 @@ commands = [
     # ('pidorcoinsme', 'show your pidorcoin balance'),
     ('pidorcoinsstats', 'show pidorcoin stats for current year'),
     ('pidorshop', 'open pidorcoin shop'),
+    ('roulette', 'open or show the casino table (beta)'),
     # ('meme', 'get some random meme'),
     # ('memeru', 'get some random russian meme'),
     # ('ttvideo', 'get video from tiktok'),
