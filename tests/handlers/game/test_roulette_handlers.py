@@ -420,13 +420,25 @@ async def test_announce_cancels_pending_redraw():
 # ---------------------------------------------------------------- bank screen
 
 @pytest.mark.parametrize("reserve,expected", [(40, True), (0, False)])
-async def test_bank_screen_shows_casino_reserve(mock_update, mock_context, reserve, expected):
+async def test_bank_screen_shows_casino_reserve(mock_update, mock_context, mock_db_session, reserve, expected):
     from bot.handlers.game.commands import handle_shop_bank_callback
+    owner_id = 123456
+    game = MagicMock()
+    game.id = 1
+    game.chat_id = -100123456789
+    mock_context.game = game
+    mock_db_session.query.return_value.filter_by.return_value.one_or_none.return_value = game
+    mock_update.effective_chat.id = game.chat_id
+    query = MagicMock()
+    query.from_user.id = owner_id  # владелец магазина из callback_data
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    mock_update.callback_query = query
     bank = MagicMock()
     bank.balance = 150
-    mock_update.callback_query.data = "shop_bank_123456"
+    query.data = f"shop_bank_{owner_id}"
     with patch("bot.handlers.game.transfer_service.get_or_create_chat_bank", return_value=bank), \
             patch("bot.handlers.game.roulette_service.get_roulette_reserve", return_value=reserve):
         await handle_shop_bank_callback(mock_update, mock_context)
-    text = mock_update.callback_query.edit_message_text.call_args[1]["text"]
+    text = query.edit_message_text.call_args[1]["text"]
     assert ("В резерве казино: 40" in text) is expected

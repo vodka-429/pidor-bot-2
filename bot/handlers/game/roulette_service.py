@@ -397,7 +397,8 @@ def place_bet(
 def withdraw_bets(db_session, game_id: int, user_id: int, table_id: int) -> Tuple[bool, str, int]:
     """
     Снять все ставки игрока со стола: койны возвращаются в годы списания, резерв пересчитывается.
-    Работает и при выключенном флаге. Причины: table_closed, nothing_to_withdraw.
+    Работает и при выключенном флаге; лимит резерва не проверяется. Причины: table_closed,
+    nothing_to_withdraw, bank_limit_withdraw (банку нечем пополнить резерв — снятие отклонено).
     Возвращает (ok, reason, возвращённая сумма).
     """
     _lock_game(db_session, game_id)
@@ -413,6 +414,14 @@ def withdraw_bets(db_session, game_id: int, user_id: int, table_id: int) -> Tupl
     if not own:
         return False, "nothing_to_withdraw", 0
 
+    # worst_case_need немонотонна: снятие хеджирующей ставки может увеличить резерв.
+    # Если банку нечем его пополнить — отказываем до любых изменений.
+    rest = [(b.field, b.amount) for b in rows if b.user_id != user_id]
+    bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
+    need = worst_case_need(rest)
+    if need - table.reserve > bank.balance:
+        return False, "bank_limit_withdraw", 0
+
     by_year: Dict[int, int] = {}
     for bet in own:
         by_year[bet.year] = by_year.get(bet.year, 0) + bet.amount
@@ -421,9 +430,7 @@ def withdraw_bets(db_session, game_id: int, user_id: int, table_id: int) -> Tupl
     for bet in own:
         db_session.delete(bet)
 
-    rest = [(b.field, b.amount) for b in rows if b.user_id != user_id]
-    bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
-    _sync_reserve(db_session, table, bank, worst_case_need(rest))
+    _sync_reserve(db_session, table, bank, need)
     db_session.commit()
     return True, "success", sum(by_year.values())
 

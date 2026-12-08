@@ -832,6 +832,7 @@ ROULETTE_ERROR_NUMBER_LIMIT = "❌ На одно число не больше {n
 ROULETTE_ERROR_PLAYER_LIMIT = "❌ За стол не больше {limit} 🪙 на игрока"
 ROULETTE_ERROR_INSUFFICIENT = "❌ Не хватает койнов на фишку"
 ROULETTE_ERROR_BANK_LIMIT = "❌ Казино не потянет такую выплату: резерв стола ограничен банком"
+ROULETTE_ERROR_BANK_LIMIT_WITHDRAW = "❌ Казино сейчас не может отпустить эту ставку — она страхует другие ставки на столе"
 ROULETTE_ERROR_NOTHING_TO_WITHDRAW = "У тебя нет ставок на этом столе"
 ROULETTE_ERROR_ALREADY_OPEN = "❌ Стол уже открыт"
 ROULETTE_ERROR_WINDOW_CLOSED = "❌ Казино открывается в течение часа после розыгрыша"

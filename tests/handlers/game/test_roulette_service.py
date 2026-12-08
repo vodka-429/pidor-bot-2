@@ -163,7 +163,8 @@ def test_payout_by_number():
 def test_worst_case_need_cases():
     assert worst_case_need([]) == 0
     assert worst_case_need([("n5", 5)]) == 175
-    assert worst_case_need([("red", 10)]) == 0
+    # одиночная красная: выплата 20 при ставках 10 -> резерв 10
+    assert worst_case_need([("red", 10)]) == 10
     assert worst_case_need([("red", 10), ("black", 10)]) == 0
     # красное и число-красное: худший исход — число 1: 20 + 72 - 12
     assert worst_case_need([("red", 10), ("n1", 2)]) == 20 + 72 - 12
@@ -309,17 +310,31 @@ def test_hedged_bets_need_no_extra_reserve(env):
     assert _bank(session, game) == BANK
 
 
-def test_hedged_bets_accepted_with_empty_bank(env):
+def test_first_bet_with_empty_bank_rejected_then_hedge_accepted(env):
     session, game, players, _ = env
     bank = get_or_create_chat_bank(session, game.id)
     bank.balance = 0
     session.add(bank)
     session.commit()
     table = _table(session, game, players)
+    # на пустом банке первая ставка требует резерв -> bank_limit
+    assert _bet(session, game, players[0], table, "red", 10)[:2] == (False, "bank_limit")
+    assert _bank(session, game) == 0
+
+    # при ненулевом банке: красная берёт резерв 10, чёрная хеджирует и возвращает его в банк
+    bank = get_or_create_chat_bank(session, game.id)
+    bank.balance = 20
+    session.add(bank)
+    session.commit()
     assert _bet(session, game, players[0], table, "red", 10)[0] is True
+    assert _bank(session, game) == 10
     assert _bet(session, game, players[1], table, "black", 10)[0] is True
-    # а ставка на число без банка отклоняется
+    session.refresh(table)
+    assert table.reserve == 0
+    assert _bank(session, game) == 20
+    # а ставка на число при таком банке отклоняется
     assert _bet(session, game, players[2], table, "n5", 5)[:2] == (False, "bank_limit")
+    assert _bank(session, game) == 20
 
 
 def test_bank_limit_rejects_without_any_changes(env):
@@ -377,8 +392,58 @@ def test_withdraw_keeps_other_players_and_recomputes_reserve(env):
     _bet(session, game, players[1], table, "red", 10)
     withdraw_bets(session, game.id, players[0].id, table.id)
     session.refresh(table)
-    assert table.reserve == 0
+    # остаётся одиночная red 10: выплата 20 при ставках 10 -> резерв 10
+    assert table.reserve == 10
+    assert _bank(session, game) == BANK - 10
     assert get_table_totals(session, table.id) == {"red": 10}
+
+
+def _set_bank(session, game, balance):
+    bank = get_or_create_chat_bank(session, game.id)
+    bank.balance = balance
+    session.add(bank)
+    session.commit()
+
+
+def test_withdraw_hedge_rejected_when_bank_cannot_cover_reserve(env):
+    session, game, players, _ = env
+    _set_bank(session, game, 10)
+    table = _table(session, game, players)
+    assert _bet(session, game, players[0], table, "red", 10)[0] is True  # резерв 10, банк 0
+    assert _bet(session, game, players[1], table, "black", 10)[0] is True  # хедж: резерв 0, банк 10
+    _set_bank(session, game, 5)  # банк потратился на сторону
+    ok, reason, refunded = withdraw_bets(session, game.id, players[1].id, table.id)
+    assert (ok, reason, refunded) == (False, "bank_limit_withdraw", 0)
+    session.refresh(table)
+    assert table.reserve == 0
+    assert _bank(session, game) == 5
+    assert get_balance(session, game.id, players[1].id) == 90
+    assert get_table_totals(session, table.id) == {"red": 10, "black": 10}
+
+
+def test_withdraw_hedge_passes_when_bank_is_enough_and_reserve_grows(env):
+    session, game, players, _ = env
+    _set_bank(session, game, 10)
+    table = _table(session, game, players)
+    _bet(session, game, players[0], table, "red", 10)
+    _bet(session, game, players[1], table, "black", 10)
+    ok, reason, refunded = withdraw_bets(session, game.id, players[1].id, table.id)
+    assert (ok, reason, refunded) == (True, "success", 10)
+    session.refresh(table)
+    assert table.reserve == 10
+    assert _bank(session, game) == 0
+    assert get_balance(session, game.id, players[1].id) == 100
+
+
+def test_place_bet_never_drives_bank_negative(env):
+    session, game, players, _ = env
+    _set_bank(session, game, 20)
+    table = _table(session, game, players)
+    for player, code, chip in [(players[0], "n5", 5), (players[0], "red", 10), (players[1], "d1", 10)]:
+        _bet(session, game, player, table, code, chip)
+        assert _bank(session, game) >= 0
+        session.refresh(table)
+        assert table.reserve >= 0
 
 
 def test_withdraw_nothing(env):
@@ -403,9 +468,16 @@ def test_withdraw_works_with_flag_off_but_not_on_closed_table(env):
 
 def _result(session, game, players, day=TODAY_DAY, year=YEAR, created_at=None, with_created=True):
     result = GameResult(game_id=game.id, winner_id=players[0].id, year=year, day=day)
-    result.created_at = created_at if with_created else None
+    result.created_at = created_at
     session.add(result)
     session.commit()
+    if not with_created:
+        # Python-default колонки подставляется при INSERT, поэтому зануляем уже после сохранения
+        result.created_at = None
+        session.add(result)
+        session.commit()
+        session.expire_all()
+        assert session.get(GameResult, result.id).created_at is None
     return result
 
 
