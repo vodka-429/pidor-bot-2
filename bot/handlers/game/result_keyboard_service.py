@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable, List, Optional, Sequence
 
+from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.app.models import GameResult
+from bot.app.models import GameResult, RouletteTable
 from bot.handlers.game.config import GameConstants
 from bot.handlers.game.draw_schedule_service import as_utc
-from bot.handlers.game.text_static import GIVE_COINS_BUTTON_TEXT, get_reroll_messages
+from bot.handlers.game.text_static import GIVE_COINS_BUTTON_TEXT, ROULETTE_OPEN_BUTTON, get_reroll_messages
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ class ResultButtonSpec:
     ttl_minutes: Callable[[GameConstants], int]
     is_available: Callable[[GameResult], bool]
     build: Callable[[GameResult, object], InlineKeyboardButton]
+    row: int = 0  # Номер ряда клавиатуры; кнопки одного ряда идут в порядке RESULT_BUTTONS
 
 
 REROLL_SPEC = ResultButtonSpec(
@@ -56,12 +58,74 @@ GIVE_COINS_SPEC = ResultButtonSpec(
     ),
 )
 
-# Порядок кнопок в ряду.
-RESULT_BUTTONS = (REROLL_SPEC, GIVE_COINS_SPEC)
+def _roulette_open_available(game_result: GameResult) -> bool:
+    """Казино можно открыть, если на этот игровой день стола ещё не было и нет открытого.
+
+    У объекта без сессии (отсоединённого) состояние стола неизвестно: кнопка считается доступной,
+    а обработчик нажатия перепроверит условия.
+    """
+    try:
+        session = object_session(game_result)
+    except Exception:
+        return True
+    if session is None:
+        return True
+    opened_for_day = session.query(RouletteTable.id).filter(
+        RouletteTable.game_id == game_result.game_id,
+        RouletteTable.opened_year == game_result.year,
+        RouletteTable.opened_day == game_result.day,
+    ).first()
+    if opened_for_day is not None:
+        return False
+    open_table = session.query(RouletteTable.id).filter(
+        RouletteTable.game_id == game_result.game_id,
+        RouletteTable.status == "open",
+    ).first()
+    return open_table is None
+
+
+ROULETTE_OPEN_SPEC = ResultButtonSpec(
+    kind="roulette",
+    is_enabled=lambda constants: constants.roulette_enabled,
+    ttl_minutes=lambda constants: constants.roulette_open_window_minutes,
+    is_available=_roulette_open_available,
+    build=lambda game_result, config: InlineKeyboardButton(
+        ROULETTE_OPEN_BUTTON,
+        callback_data=f"rlopen_{game_result.game_id}_{game_result.year}_{game_result.day}",
+    ),
+    row=1,
+)
+
+# Порядок кнопок внутри ряда.
+RESULT_BUTTONS = (REROLL_SPEC, GIVE_COINS_SPEC, ROULETTE_OPEN_SPEC)
 
 
 def _expires_at(spec: ResultButtonSpec, constants: GameConstants, sent_at: datetime) -> datetime:
     return as_utc(sent_at) + timedelta(minutes=spec.ttl_minutes(constants))
+
+
+def get_live_rows(
+    game_result: GameResult,
+    config,
+    sent_at: datetime,
+    now: datetime,
+    specs: Sequence[ResultButtonSpec] = RESULT_BUTTONS,
+) -> List[List[InlineKeyboardButton]]:
+    """Живые кнопки, сгруппированные по рядам (пустые ряды опускаются).
+
+    sent_at и now могут быть в любых часовых поясах; naive считаются UTC.
+    """
+    constants = config.constants
+    now_utc = as_utc(now)
+    rows = {}
+    for spec in specs:
+        if (
+            spec.is_enabled(constants)
+            and spec.is_available(game_result)
+            and now_utc < _expires_at(spec, constants, sent_at)
+        ):
+            rows.setdefault(spec.row, []).append(spec.build(game_result, config))
+    return [rows[index] for index in sorted(rows)]
 
 
 def get_live_buttons(
@@ -71,18 +135,11 @@ def get_live_buttons(
     now: datetime,
     specs: Sequence[ResultButtonSpec] = RESULT_BUTTONS,
 ) -> List[InlineKeyboardButton]:
-    """Кнопки, которые сейчас должны быть под сообщением.
-
-    sent_at и now могут быть в любых часовых поясах; naive считаются UTC.
-    """
-    constants = config.constants
-    now_utc = as_utc(now)
+    """Все живые кнопки одним списком (по порядку рядов)."""
     return [
-        spec.build(game_result, config)
-        for spec in specs
-        if spec.is_enabled(constants)
-        and spec.is_available(game_result)
-        and now_utc < _expires_at(spec, constants, sent_at)
+        button
+        for row in get_live_rows(game_result, config, sent_at, now, specs)
+        for button in row
     ]
 
 
@@ -93,9 +150,9 @@ def build_result_keyboard(
     now: datetime,
     specs: Sequence[ResultButtonSpec] = RESULT_BUTTONS,
 ) -> Optional[InlineKeyboardMarkup]:
-    """Клавиатура из живых кнопок в один ряд или None, если живых нет."""
-    buttons = get_live_buttons(game_result, config, sent_at, now, specs)
-    return InlineKeyboardMarkup([buttons]) if buttons else None
+    """Клавиатура из живых кнопок (ряды по spec.row) или None, если живых нет."""
+    rows = get_live_rows(game_result, config, sent_at, now, specs)
+    return InlineKeyboardMarkup(rows) if rows else None
 
 
 def get_expiry_times(
@@ -175,7 +232,7 @@ async def refresh_result_keyboard_after(
         )
         logger.info(
             f"Refreshed result keyboard for message {message_id} in chat {chat_id}: "
-            f"{len(keyboard.inline_keyboard[0]) if keyboard else 0} button(s)"
+            f"{sum(len(row) for row in keyboard.inline_keyboard) if keyboard else 0} button(s)"
         )
     except Exception as e:
         logger.error(f"Failed to refresh result keyboard for message {message_id}: {e}")

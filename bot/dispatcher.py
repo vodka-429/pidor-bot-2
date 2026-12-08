@@ -62,6 +62,12 @@ from bot.handlers.game.duel_handlers import (
     handle_shop_police_callback,
     handle_shop_police_confirm_callback,
 )
+from bot.handlers.game.roulette_handlers import (
+    handle_pinned_service_message,
+    handle_roulette_callback,
+    handle_roulette_open_callback,
+    roulette_cmd,
+)
 from bot.handlers.kvstore.commands import get_cmd, set_cmd, del_cmd, list_cmd
 from bot.handlers.meme.commands import meme_cmd, memeru_cmd, \
     meme_refresh_callback, memeru_refresh_callback, meme_save_callback, \
@@ -183,6 +189,12 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_open_callback, pattern=r'^shop_deposit_x_\d+_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_withdraw_callback, pattern=r'^shop_deposit_w_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_withdraw_confirm_callback, pattern=r'^shop_deposit_w_ok_\d+$'))
+
+    # Roulette (casino) handlers
+    application.add_handler(CommandHandler('roulette', roulette_cmd, filters=ne))
+    application.add_handler(CallbackQueryHandler(handle_roulette_open_callback, pattern=r'^rlopen_\d+_\d+_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_roulette_callback, pattern=r'^rl_\d+_[a-z0-9]+$'))
+    application.add_handler(MessageHandler(filters.StatusUpdate.PINNED_MESSAGE & ne, handle_pinned_service_message))
 
     # Totalizator shop handler
     application.add_handler(CallbackQueryHandler(handle_shop_totalizator_callback, pattern=r'^shop_totalizator_\d+$'))

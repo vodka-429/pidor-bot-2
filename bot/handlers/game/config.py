@@ -68,6 +68,21 @@ class GameConstants:
             deposit_max_amount: Максимальная сумма одного вклада в койнах (по умолчанию: 200).
                 Минимальная сумма зависит от ключевой ставки: проценты должны быть не меньше 1.
 
+        Рулетка (казино, бета):
+            roulette_enabled: Включена ли рулетка (команда /roulette, кнопка «Открыть казино»).
+                Выключенный флаг не мешает докрутить уже открытый стол (по умолчанию: False).
+            roulette_same_day: Тестовый режим — стол можно открыть до сегодняшнего розыгрыша,
+                и он крутится на нём (по умолчанию: False).
+            roulette_tables_per_day: Сколько столов можно открыть на один игровой день (по умолчанию: 1).
+            roulette_open_window_minutes: Сколько минут после розыгрыша можно открыть стол,
+                она же жизнь кнопки «Открыть казино» (по умолчанию: 60).
+            roulette_chips: Доступные номиналы фишек (по умолчанию: [2, 5, 10, 20]).
+            roulette_default_chip: Фишка по умолчанию, пока игрок не выбрал свою (по умолчанию: 5).
+            roulette_number_max_per_player: Максимум койнов одного игрока на одно число (по умолчанию: 5).
+            roulette_player_max_per_table: Максимум койнов одного игрока за стол (по умолчанию: 50).
+            roulette_reserve_max_percent: Какую долю банка чата (вместе с резервом стола) может
+                занять резерв выплат стола, в процентах (по умолчанию: 50).
+
         Прочее:
             birthday_bonus_multiplier: Множитель шанса стать пидором в свой ДР (по умолчанию: 4)
             bot_username_aliases: Дополнительные имена этого бота для команд в чате.
@@ -131,6 +146,17 @@ class GameConstants:
     duel_enabled: bool = False
     duel_same_day: bool = False
     deposit_enabled: bool = False
+    roulette_enabled: bool = False
+    roulette_same_day: bool = False
+
+    # Рулетка
+    roulette_tables_per_day: int = 1
+    roulette_open_window_minutes: int = 60
+    roulette_chips: List[int] = field(default_factory=lambda: [2, 5, 10, 20])
+    roulette_default_chip: int = 5
+    roulette_number_max_per_player: int = 5
+    roulette_player_max_per_table: int = 50
+    roulette_reserve_max_percent: int = 50
 
     # Множитель попадания в пул для именинника
     birthday_bonus_multiplier: int = 4
@@ -389,6 +415,15 @@ def get_config(chat_id: int) -> ChatConfig:
         'police_cooldown_days': global_config.defaults.police_cooldown_days,
         'deposit_enabled': global_config.defaults.deposit_enabled,
         'deposit_max_amount': global_config.defaults.deposit_max_amount,
+        'roulette_enabled': global_config.defaults.roulette_enabled,
+        'roulette_same_day': global_config.defaults.roulette_same_day,
+        'roulette_tables_per_day': global_config.defaults.roulette_tables_per_day,
+        'roulette_open_window_minutes': global_config.defaults.roulette_open_window_minutes,
+        'roulette_chips': global_config.defaults.roulette_chips,
+        'roulette_default_chip': global_config.defaults.roulette_default_chip,
+        'roulette_number_max_per_player': global_config.defaults.roulette_number_max_per_player,
+        'roulette_player_max_per_table': global_config.defaults.roulette_player_max_per_table,
+        'roulette_reserve_max_percent': global_config.defaults.roulette_reserve_max_percent,
     }
 
     # Применяем переопределения для конкретного чата
@@ -400,6 +435,7 @@ def get_config(chat_id: int) -> ChatConfig:
 
     # Список в конфигурации чата не должен изменять глобальные defaults или overrides.
     constants_dict['bot_username_aliases'] = list(constants_dict['bot_username_aliases'])
+    constants_dict['roulette_chips'] = list(constants_dict['roulette_chips'])
 
     # Создаём объект GameConstants с применёнными переопределениями
     constants = GameConstants(**constants_dict)

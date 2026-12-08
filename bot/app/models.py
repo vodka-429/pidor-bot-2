@@ -12,6 +12,7 @@ class GamePlayer(SQLModel, table=True):
     custom_victory_phrase: Optional[str] = Field(default=None)
     custom_victory_name_position: Optional[str] = Field(default=None)
     telegram_title: Optional[str] = Field(default=None)
+    roulette_chip: Optional[int] = Field(default=None)  # Выбранная фишка рулетки
 
     # user: 'TGUser' = Relationship(back_populates="games")
     # game: 'Game' = Relationship(back_populates="players")
@@ -75,6 +76,8 @@ class GameResult(SQLModel, table=True):
     reroll_initiator_id: Optional[int] = Field(default=None, foreign_key="tguser.id")
     original_winner_id: Optional[int] = Field(default=None, foreign_key="tguser.id")
     reroll_message_id: Optional[int] = Field(default=None)
+    # Время розыгрыша (UTC, naive); нужно для окна открытия казино. У старых записей NULL.
+    created_at: Optional[datetime] = Field(default_factory=datetime.utcnow, nullable=True)
 
     winner: TGUser = Relationship(
         back_populates="game_results",
@@ -455,6 +458,54 @@ class CoinDuel(SQLModel, table=True):
             name='unique_coin_duel_challenger_day',
         ),
         Index('ix_coinduel_game_day', 'game_id', 'year', 'day'),
+    )
+
+
+class RouletteTable(SQLModel, table=True):
+    """Стол рулетки. Ставки списаны с кошельков сразу; резерв выплат взят из банка чата."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    game_id: int = Field(foreign_key="game.id", nullable=False)
+    opener_id: int = Field(foreign_key="tguser.id", nullable=False)
+    opened_year: int = Field(nullable=False)  # Игровой день, к которому привязано открытие
+    opened_day: int = Field(nullable=False)
+    status: str = Field(default="open", nullable=False)  # open | spun | cancelled
+    message_id: Optional[int] = Field(default=None)
+    reserve: int = Field(default=0, nullable=False)  # Часть банка, удерживаемая под выплаты
+    result_number: Optional[int] = Field(default=None)
+    total_staked: int = Field(default=0, nullable=False)
+    total_paid: int = Field(default=0, nullable=False)
+    spin_year: Optional[int] = Field(default=None)
+    spin_day: Optional[int] = Field(default=None)
+    created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+    spun_at: Optional[datetime] = Field(default=None)
+
+    __table_args__ = (
+        Index('ix_roulettetable_game_day', 'game_id', 'opened_year', 'opened_day'),
+        Index(
+            'unique_open_roulette_table', 'game_id', unique=True,
+            postgresql_where=text("status = 'open'"),
+            sqlite_where=text("status = 'open'"),
+        ),
+    )
+
+
+ROULETTE_STATUS_OPEN = "open"
+ROULETTE_STATUS_SPUN = "spun"
+ROULETTE_STATUS_CANCELLED = "cancelled"
+
+
+class RouletteBet(SQLModel, table=True):
+    """Одна ставка (один тап по полю). Год — год списания койнов."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    table_id: int = Field(foreign_key="roulettetable.id", nullable=False)
+    user_id: int = Field(foreign_key="tguser.id", nullable=False)
+    field: str = Field(nullable=False)  # red | black | ... | n0..n36
+    amount: int = Field(nullable=False)
+    year: int = Field(nullable=False)
+    created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index('ix_roulettebet_table_user', 'table_id', 'user_id'),
     )
 
 

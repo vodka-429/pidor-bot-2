@@ -1064,3 +1064,196 @@ async def test_pidor_cmd_without_matured_deposits_adds_nothing(
     await pidor_cmd(mock_update, mock_context)
 
     assert "Вклады созрели" not in send_result.call_args[0][2]
+
+
+# ---------------------------------------------------------------- roulette
+
+def _roulette_spin(loser_ids=(), empty=False, message_id=500):
+    from bot.handlers.game.roulette_service import SpinResult
+    return SpinResult(
+        table_id=1,
+        message_id=message_id,
+        number=None if empty else 7,
+        per_user=[] if empty else [(1, 5, 0)],
+        house_net=0 if empty else 5,
+        loser_ids=list(loser_ids),
+        empty=empty,
+    )
+
+
+def _track_order(mock_update, mocker, spin):
+    order = []
+
+    async def record_send(text, *args, **kwargs):
+        order.append(text)
+
+    mock_update.effective_chat.send_message = AsyncMock(side_effect=record_send)
+    announce = mocker.patch(
+        'bot.handlers.game.roulette_handlers.announce_roulette_spin',
+        new_callable=AsyncMock,
+        side_effect=lambda *args, **kwargs: order.append("ROULETTE"),
+    )
+    mocker.patch('bot.handlers.game.roulette_handlers.load_spin_names', return_value={1: "A"})
+    mock_spin = mocker.patch('bot.handlers.game.roulette_service.spin_open_table', return_value=spin)
+    return order, announce, mock_spin
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_roulette_spin_is_announced_before_stage1(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    send_result = _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    spin = _roulette_spin()
+    order, announce, mock_spin = _track_order(mock_update, mocker, spin)
+
+    await pidor_cmd(mock_update, mock_context)
+
+    mock_spin.assert_called_once_with(mock_context.db_session, mock_game.id, 2024, 167, 2024)
+    announce.assert_awaited_once()
+    assert announce.await_args.args[2] is spin
+    assert order[order.index("ROULETTE") + 1] == "Stage 1 message"
+    assert mock_context.db_session.commit.call_count == 1
+    assert "рулетк" not in send_result.call_args[0][2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_roulette_spin_runs_before_deposits_and_commit(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    calls = []
+    _, _, mock_spin = _track_order(mock_update, mocker, None)
+    mock_spin.side_effect = lambda *args: calls.append("spin")
+    mocker.patch(
+        'bot.handlers.game.deposit_service.settle_matured_deposits',
+        side_effect=lambda *args, **kwargs: calls.append("deposits") or [],
+    )
+    mock_context.db_session.commit.side_effect = lambda: calls.append("commit")
+
+    await pidor_cmd(mock_update, mock_context)
+
+    assert calls == ["spin", "deposits", "commit"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_adds_pidor_lost_line_when_winner_lost_on_roulette(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    from bot.handlers.game.text_static import ROULETTE_PIDOR_LOST_LINE
+    send_result = _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    _track_order(mock_update, mocker, _roulette_spin(loser_ids=[sample_players[0].id]))
+
+    await pidor_cmd(mock_update, mock_context)
+
+    assert ROULETTE_PIDOR_LOST_LINE in send_result.call_args[0][2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_no_pidor_lost_line_for_other_losers(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    from bot.handlers.game.text_static import ROULETTE_PIDOR_LOST_LINE
+    send_result = _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    _track_order(mock_update, mocker, _roulette_spin(loser_ids=[sample_players[1].id]))
+
+    await pidor_cmd(mock_update, mock_context)
+
+    assert ROULETTE_PIDOR_LOST_LINE not in send_result.call_args[0][2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_without_open_table_does_not_announce(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    order, announce, _ = _track_order(mock_update, mocker, None)
+
+    await pidor_cmd(mock_update, mock_context)
+
+    announce.assert_not_awaited()
+    assert "ROULETTE" not in order
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_empty_table_sends_no_roulette_message(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    """Empty table is closed silently: no spin message, only the table message is closed and unpinned."""
+    _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    mocker.patch(
+        'bot.handlers.game.roulette_service.spin_open_table',
+        return_value=_roulette_spin(empty=True),
+    )
+    mocker.patch('bot.handlers.game.roulette_handlers.load_spin_names', return_value={})
+    mock_context.bot.edit_message_text = AsyncMock()
+    mock_context.bot.unpin_chat_message = AsyncMock()
+
+    await pidor_cmd(mock_update, mock_context)
+
+    mock_context.bot.send_message.assert_not_awaited()
+    mock_context.bot.unpin_chat_message.assert_awaited_once()
+    # dramatic missed-days message + stage1-3, как без казино
+    assert mock_update.effective_chat.send_message.call_count == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_roulette_failure_does_not_break_draw(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    send_result = _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    order, announce, mock_spin = _track_order(mock_update, mocker, None)
+    mock_spin.side_effect = RuntimeError("casino is down")
+
+    await pidor_cmd(mock_update, mock_context)
+
+    announce.assert_not_awaited()
+    send_result.assert_awaited_once()
+    assert mock_context.db_session.commit.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_all_protected_does_not_spin_roulette(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    _setup_new_draw(mock_update, mock_context, mock_game, sample_players, mocker)
+    _, announce, mock_spin = _track_order(mock_update, mocker, _roulette_spin())
+    mocker.patch(
+        'bot.handlers.game.selection_service.select_winner_with_effects',
+        return_value=MagicMock(all_protected=True),
+    )
+
+    await pidor_cmd(mock_update, mock_context)
+
+    mock_spin.assert_not_called()
+    announce.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_pidor_cmd_already_played_does_not_spin_roulette(
+    mock_update, mock_context, mock_game, sample_players, mocker
+):
+    mock_game.players = sample_players
+    mock_context.game = mock_game
+    mock_result = MagicMock()
+    mock_result.winner = sample_players[0]
+    game_query = MagicMock()
+    game_query.filter_by.return_value = game_query
+    game_query.one_or_none.return_value = mock_game
+    result_query = MagicMock()
+    result_query.filter_by.return_value = result_query
+    result_query.one_or_none.return_value = mock_result
+    mock_context.db_session.query.side_effect = [game_query, result_query]
+    mock_spin = mocker.patch('bot.handlers.game.roulette_service.spin_open_table')
+
+    await pidor_cmd(mock_update, mock_context)
+
+    mock_spin.assert_not_called()
