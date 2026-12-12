@@ -567,7 +567,8 @@ def test_police_refunds_wallet_part_only_and_lifts_arrest(deposit_session, env):
     success, reason, refunded, _ = call_police(session, game.id, players[1].id, TODAY)
 
     assert (success, reason) == (True, "success")
-    assert refunded[0].status == "cancelled"
+    assert refunded.duels == 1
+    assert session.get(CoinDuel, duel.id).status == "cancelled"
     assert get_balance(session, game.id, players[2].id) == 30      # вернули только списанное
     assert get_balance(session, game.id, players[3].id) == 50
     assert deposit.status == "open" and deposit.amount == 100

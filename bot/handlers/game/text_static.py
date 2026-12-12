@@ -671,13 +671,13 @@ BIRTHDAY_WIN_SUFFIX = "\n\n🎉 И в свой день рождения пид�
 DUEL_SHOP_NAME = "🥊 Раз на раз"
 DUEL_SHOP_DESCRIPTION = (
     "Вызови богатого раз на раз. Ставишь до 20, он отвечает вдвое-втрое больше - "
-    "смотря насколько он жирнее. Разборка завтра на розыгрыше, кости кидает бот."
+    "смотря насколько он жирнее. Разборка на ближайшем розыгрыше, кости кидает бот."
 )
 DUEL_SELECT_TARGET = "С кем раз на раз? (только с теми, кто богаче тебя)"
 DUEL_SELECT_STAKE = "Сколько ставишь? {target} ответит ×{k}"
 DUEL_ANNOUNCEMENT = (
     "🥊 <b>{challenger} вызывает {target} раз на раз!</b>\n"
-    "Завтра на розыгрыше - за гаражами. Ставки: {x} против {kx} 💰.\n"
+    "На ближайшем розыгрыше - за гаражами. Ставки: {x} против {kx} 💰.\n"
     "{target}, денег уже нет - они в общаке."
 )
 DUEL_RESULT_HEADER = "🥊 <b>Раз на раз за гаражами:</b>"
@@ -688,17 +688,79 @@ DUEL_RESULT_LINE = (
 DUEL_TIE_LINE = "🎲 Ничья, перебрасывают…"
 
 POLICE_SHOP_NAME = "🚔 Вызвать ментов"
-POLICE_SHOP_DESCRIPTION = "Отменяет все разборки на завтра. Ставки вернут. Все узнают, кто позвонил."
+POLICE_SHOP_DESCRIPTION = "Отменяет все ближайшие разборки. Ставки вернут. Все узнают, кто позвонил."
+POLICE_SHOP_DESCRIPTION_OUTCOMES = (
+    "Ментам звонят все, но приезжают они по-разному: могут разогнать разборки, "
+    "повязать стукача, проигнорить вызов или обшмонать всех. Все узнают, кто позвонил."
+)
 POLICE_ANNOUNCEMENT = (
     "🚔 <b>{caller} вызвал ментов!</b>\n"
-    "За гаражами патруль - все разборки на завтра отменены, ставки возвращены."
+    "За гаражами патруль - все ближайшие разборки отменены, ставки возвращены."
 )
+POLICE_CAUGHT_ANNOUNCEMENT = (
+    "🚔 <b>{caller} вызвал ментов... и спалился!</b>\n"
+    "Менты разогнали разборки, ставки вернули, а стукача поставили на учёт.\n"
+    "🐀 Его {amount} койнов ушли пострадавшим: {shares}\n"
+    "📋 Следующий звонок через {days}"
+)
+POLICE_CAUGHT_ANNOUNCEMENT_NO_SHARES = (
+    "🚔 <b>{caller} вызвал ментов... и спалился!</b>\n"
+    "Менты разогнали разборки, ставки вернули, а стукача поставили на учёт.\n"
+    "📋 Следующий звонок через {days}"
+)
+POLICE_CAUGHT_ANNOUNCEMENT_EMPTY = (
+    "🚔 <b>{caller} вызвал ментов... и спалился!</b>\n"
+    "Разгонять было некого, а на учёт всё равно поставили.\n"
+    "📋 Следующий звонок через {days}"
+)
+POLICE_IGNORED_ANNOUNCEMENT = (
+    "🚔 <b>{caller} вызвал ментов!</b>\n"
+    "📵 Менты сказали, что за гаражами не их район. Разборки в силе."
+)
+POLICE_IGNORED_ANNOUNCEMENT_EMPTY = (
+    "🚔 <b>{caller} вызвал ментов!</b>\n"
+    "📵 Менты сказали, что за гаражами не их район. Да там и пусто."
+)
+POLICE_SHAKEDOWN_ANNOUNCEMENT = (
+    "🚔 <b>{caller} вызвал ментов!</b>\n"
+    "👮 Менты обшмонали всех за гаражами: ставки на нелегальные разборки конфискованы в банк.\n"
+    "{seizures}"
+)
+POLICE_SHAKEDOWN_ANNOUNCEMENT_EMPTY = (
+    "🚔 <b>{caller} вызвал ментов!</b>\n"
+    "👮 Менты обшмонали район, но за гаражами никого. Звонок впустую."
+)
+POLICE_DEPOSIT_CLOSED_SUFFIX = " (вклад закрыт досрочно)"
+
+
+def format_days_ru(days: int) -> str:
+    """1 день, 2 дня, 5 дней, 14 дней."""
+    n = abs(days)
+    if n % 100 in (11, 12, 13, 14):
+        word = "дней"
+    elif n % 10 == 1:
+        word = "день"
+    elif n % 10 in (2, 3, 4):
+        word = "дня"
+    else:
+        word = "дней"
+    return f"{days} {word}"
+
+
+def police_shop_description(constants) -> str:
+    """Описание «Вызвать ментов» в зависимости от включённых исходов."""
+    from bot.handlers.game.config import police_outcomes_enabled
+    if police_outcomes_enabled(constants):
+        return POLICE_SHOP_DESCRIPTION_OUTCOMES
+    return POLICE_SHOP_DESCRIPTION
+
 
 DUEL_ERROR_TARGET_NOT_RICHER = "❌ Этот уже богаче не станет - выбирай того, у кого больше"
 DUEL_ERROR_TARGET_BUSY = "❌ У {target} на этот розыгрыш уже есть разборка"
 DUEL_ERROR_ALREADY_CHALLENGED = "❌ Ты сегодня уже звал кого-то"
 DUEL_ERROR_ALREADY_IN_DUEL = "❌ У тебя на этот розыгрыш уже есть разборка"
 DUEL_ERROR_POLICE_ON_DUTY = "❌ Менты уже дежурят у гаражей"
+DUEL_ERROR_POLICE_CALLED = "❌ Ментам сегодня уже звонили - новых разборок не будет"
 POLICE_ERROR_COOLDOWN = "❌ Ты недавно звонил в полицию. Следующий звонок: {date}"
 
 

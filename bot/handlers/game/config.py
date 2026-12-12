@@ -63,6 +63,17 @@ class GameConstants:
                 если он ещё не прошёл; иначе к завтрашнему (по умолчанию: False)
             police_price: Цена вызова ментов (по умолчанию: 30)
             police_cooldown_days: Личный кулдаун вызова ментов в днях (по умолчанию: 7)
+            police_weight_normal: Вес исхода «менты разогнали разборки, ставки вернули»
+                (по умолчанию: 100). Исход выбирается случайно пропорционально весам;
+                отрицательные веса считаются нулём, если все нули - исход normal.
+            police_weight_caught: Вес исхода «стукача повязали»: разборки отменены, деньги
+                за звонок раздаются дуэлянтам, кулдаун вызова умножается (по умолчанию: 0)
+            police_weight_ignored: Вес исхода «менты проигнорили»: деньги за звонок пропали,
+                разборки пройдут как обычно (по умолчанию: 0)
+            police_weight_shakedown: Вес исхода «шмон»: разборки отменены, все ставки
+                (включая арестованные части вкладов) уходят в банк чата (по умолчанию: 0)
+            police_caught_cooldown_mult: Множитель кулдауна вызова ментов после исхода
+                «стукача повязали» (по умолчанию: 2)
 
         Вклады:
             deposit_max_amount: Максимальная сумма одного вклада в койнах (по умолчанию: 200).
@@ -120,6 +131,11 @@ class GameConstants:
     duel_max_stake: int = 20
     duel_max_leverage: int = 3
     police_cooldown_days: int = 7
+    police_weight_normal: int = 100
+    police_weight_caught: int = 0
+    police_weight_ignored: int = 0
+    police_weight_shakedown: int = 0
+    police_caught_cooldown_mult: int = 2
     deposit_max_amount: int = 200
 
     # Таймауты
@@ -413,6 +429,11 @@ def get_config(chat_id: int) -> ChatConfig:
         'duel_max_leverage': global_config.defaults.duel_max_leverage,
         'police_price': global_config.defaults.police_price,
         'police_cooldown_days': global_config.defaults.police_cooldown_days,
+        'police_weight_normal': global_config.defaults.police_weight_normal,
+        'police_weight_caught': global_config.defaults.police_weight_caught,
+        'police_weight_ignored': global_config.defaults.police_weight_ignored,
+        'police_weight_shakedown': global_config.defaults.police_weight_shakedown,
+        'police_caught_cooldown_mult': global_config.defaults.police_caught_cooldown_mult,
         'deposit_enabled': global_config.defaults.deposit_enabled,
         'deposit_max_amount': global_config.defaults.deposit_max_amount,
         'roulette_enabled': global_config.defaults.roulette_enabled,
@@ -515,6 +536,17 @@ def is_test_chat(chat_id: int) -> bool:
     """
     test_id = get_test_chat_id()
     return test_id is not None and chat_id == test_id
+
+
+def police_outcomes_enabled(constants: GameConstants) -> bool:
+    """Включены ли необычные исходы вызова ментов (хоть один вес кроме normal положителен)."""
+    return any(
+        weight > 0 for weight in (
+            constants.police_weight_caught,
+            constants.police_weight_ignored,
+            constants.police_weight_shakedown,
+        )
+    )
 
 
 def get_config_by_game_id(db_session, game_id: int) -> ChatConfig:

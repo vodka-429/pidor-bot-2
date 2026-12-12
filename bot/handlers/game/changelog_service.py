@@ -7,7 +7,8 @@ from sqlmodel import select
 
 from bot.app.models import ChangelogReceipt, Game
 from bot.handlers.game.commands import current_datetime
-from bot.handlers.game.config import GameConstants, get_config
+from bot.handlers.game.config import GameConstants, get_config, police_outcomes_enabled
+from bot.handlers.game.text_static import format_days_ru
 
 
 CURRENT_RELEASE_ID = "2026-09-economy-pilot"
@@ -16,6 +17,7 @@ COIN_DUEL_RELEASE_ID = "2026-10-coin-duel"
 DOUBLE_CHANCE_PRICE_RELEASE_ID = "2026-10-double-chance-price"
 DEPOSIT_RELEASE_ID = "2026-10-deposits"
 GIVE_COINS_AFTER_REROLL_RELEASE_ID = "2026-12-give-coins-after-reroll"
+POLICE_OUTCOMES_RELEASE_ID = "2026-12-police-outcomes"
 
 # Окно "свежести" релиза и минимальный размер набора новостей.
 CHANGELOG_WINDOW_DAYS = 30
@@ -44,10 +46,10 @@ def build_coin_duel_changelog_html(constants: GameConstants) -> str:
         "🥊 Вызови в /pidorshop того, кто богаче тебя. "
         f"Ставишь до {constants.duel_max_stake}, он отвечает в 1-{constants.duel_max_leverage} "
         "раза больше, смотря насколько он жирнее. Обе ставки списываются сразу, "
-        "разборка на завтрашнем розыгрыше, кости кидает бот, победитель забирает всё "
+        "разборка на ближайшем розыгрыше, кости кидает бот, победитель забирает всё "
         "(минус комиссия с выигрыша).\n\n"
-        f"🚔 Не хочешь драки - вызови ментов за {constants.police_price}: все разборки "
-        "на завтра отменятся, ставки вернутся. Но весь чат узнает, кто позвонил."
+        f"🚔 Не хочешь драки - вызови ментов за {constants.police_price}. "
+        "Что они сделают с разборками - решат на месте. Весь чат узнает, кто позвонил."
     )
 
 
@@ -130,6 +132,21 @@ def build_give_coins_after_reroll_changelog_html(constants: GameConstants) -> st
     )
 
 
+def build_police_outcomes_changelog_html(constants: GameConstants) -> str:
+    days = format_days_ru(constants.police_cooldown_days * constants.police_caught_cooldown_mult)
+    return (
+        "🆕 <b>Менты теперь непредсказуемые</b>\n\n"
+        "🚔 Звонок в полицию больше не гарантия. Когда менты приедут, случится одно из:\n"
+        "• <b>Разгонят разборки</b> - ставки вернут, как раньше\n"
+        "• 🐀 <b>Повяжут стукача</b> - разборки отменят, а деньги за звонок отдадут дуэлянтам. "
+        f"Стукач на учёте: следующий звонок через {days}\n"
+        "• 📵 <b>Проигнорят вызов</b> - деньги за звонок пропадут, разборки пройдут\n"
+        "• 👮 <b>Обшмонают всех</b> - все ставки, даже арестованные на вкладах, уйдут в банк. "
+        "Шмонают и стукача, если он сам дерётся\n\n"
+        "Звонить или нет - решай сам."
+    )
+
+
 RELEASES = [
     Release(
         id=CURRENT_RELEASE_ID,
@@ -168,6 +185,12 @@ RELEASES = [
         released_on=date(2026, 12, 9),
         is_enabled=lambda constants: constants.give_coins_enabled,
         build_html=build_give_coins_after_reroll_changelog_html,
+    ),
+    Release(
+        id=POLICE_OUTCOMES_RELEASE_ID,
+        released_on=date(2026, 12, 12),
+        is_enabled=lambda constants: constants.duel_enabled and police_outcomes_enabled(constants),
+        build_html=build_police_outcomes_changelog_html,
     ),
 ]
 

@@ -333,7 +333,7 @@ def get_shop_items(chat_id: int = 0) -> List[Dict[str, any]]:
     if constants.duel_enabled:
         from bot.handlers.game.text_static import (
             DUEL_SHOP_DESCRIPTION, DUEL_SHOP_NAME,
-            POLICE_SHOP_DESCRIPTION, POLICE_SHOP_NAME,
+            POLICE_SHOP_NAME, police_shop_description,
         )
         items.append({
             'name': DUEL_SHOP_NAME,
@@ -346,7 +346,7 @@ def get_shop_items(chat_id: int = 0) -> List[Dict[str, any]]:
             'name': POLICE_SHOP_NAME,
             'short_name': POLICE_SHOP_NAME,
             'price': constants.police_price,
-            'description': POLICE_SHOP_DESCRIPTION,
+            'description': police_shop_description(constants),
             'callback_data': 'shop_police'
         })
 
