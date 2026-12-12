@@ -579,7 +579,7 @@ def test_police_refunds_all_duels_without_commission(duel_session, duel_env):
     success, reason, refunded, achievement = call_police(session, game.id, players[3].id, TODAY)
 
     assert (success, reason) == (True, "success")
-    assert len(refunded) == 2
+    assert refunded.outcome == "normal" and refunded.duels == 2
     for index, amount in enumerate(SEED[:3]):
         assert get_balance(session, game.id, players[index].id) == amount
     assert get_balance(session, game.id, players[4].id) == SEED[4]

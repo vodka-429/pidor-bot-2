@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from bot.handlers.game.duel_service import PoliceResult
 from bot.handlers.game.duel_handlers import (
     duel_callback,
     duel_stake_callback,
@@ -231,7 +232,7 @@ async def test_police_cooldown_error_shows_date(mock_update, mock_context, mock_
 
     with patch(
         "bot.handlers.game.duel_handlers.call_police",
-        return_value=(False, "cooldown:2026-06-22", [], None),
+        return_value=(False, "cooldown:2026-06-22", None, None),
     ), patch("bot.handlers.game.shop_helpers.datetime", _FixedDatetime):
         await handle_shop_police_confirm_callback(mock_update, mock_context)
 
@@ -252,12 +253,12 @@ async def test_police_success_announces_caller(mock_update, mock_context, mock_g
 
     with patch(
         "bot.handlers.game.duel_handlers.call_police",
-        return_value=(True, "success", [], None),
+        return_value=(True, "success", PoliceResult(), None),
     ):
         await handle_shop_police_confirm_callback(mock_update, mock_context)
 
     text = mock_update.callback_query.edit_message_text.call_args[0][0]
     assert text == (
         "🚔 <b>@testuser вызвал ментов!</b>\n"
-        "За гаражами патруль - все разборки на завтра отменены, ставки возвращены."
+        "За гаражами патруль - все ближайшие разборки отменены, ставки возвращены."
     )

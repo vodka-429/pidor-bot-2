@@ -519,6 +519,8 @@ class PoliceCall(SQLModel, table=True):
     call_date: date = Field(nullable=False)  # Дата звонка (для кулдауна)
     price: int = Field(nullable=False)
     refunded_duels: int = Field(default=0, nullable=False)
+    # Исход вызова: normal | caught | ignored | shakedown
+    outcome: str = Field(default="normal", nullable=False, sa_column_kwargs={"server_default": "normal"})
     created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
 
     __table_args__ = (

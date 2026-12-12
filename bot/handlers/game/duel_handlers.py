@@ -10,11 +10,13 @@ from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.coin_service import get_balances
 from bot.handlers.game.config import get_config
 from bot.handlers.game.duel_service import (
+    POLICE_OUTCOME_IGNORED,
     calc_leverage,
     calc_target_stake,
     call_police,
     create_duel,
     format_leverage,
+    format_police_announcement_html,
     get_challenger_duel_today,
     get_duel_player_ids,
     get_duel_target_day,
@@ -33,14 +35,14 @@ from bot.handlers.game.text_static import (
     DUEL_ANNOUNCEMENT,
     DUEL_ERROR_ALREADY_CHALLENGED,
     DUEL_ERROR_ALREADY_IN_DUEL,
+    DUEL_ERROR_POLICE_CALLED,
     DUEL_ERROR_POLICE_ON_DUTY,
     DUEL_ERROR_TARGET_BUSY,
     DUEL_ERROR_TARGET_NOT_RICHER,
     DUEL_SELECT_STAKE,
     DUEL_SELECT_TARGET,
-    POLICE_ANNOUNCEMENT,
     POLICE_ERROR_COOLDOWN,
-    POLICE_SHOP_DESCRIPTION,
+    police_shop_description,
     POLICE_SHOP_NAME,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
@@ -105,6 +107,7 @@ def _duel_error_text(reason: str, target: TGUser = None, min_stake: int = 2) -> 
     messages = {
         "feature_disabled": DUEL_ERROR_DISABLED,
         "police_on_duty": DUEL_ERROR_POLICE_ON_DUTY,
+        "police_called": DUEL_ERROR_POLICE_CALLED,
         "already_challenged": DUEL_ERROR_ALREADY_CHALLENGED,
         "already_in_duel": DUEL_ERROR_ALREADY_IN_DUEL,
         "target_busy": DUEL_ERROR_TARGET_BUSY.format(target=target_name),
@@ -132,8 +135,13 @@ async def handle_shop_duel_callback(update: Update, context: ECallbackContext):
     db = context.db_session
     today = _today(current_datetime())
     fight_year, fight_day = get_duel_target_day(db, context.game.id, today, c.duel_same_day)
-    if get_police_call(db, context.game.id, fight_year, fight_day) is not None:
-        await query.answer(DUEL_ERROR_POLICE_ON_DUTY, show_alert=True)
+    police_call = get_police_call(db, context.game.id, fight_year, fight_day)
+    if police_call is not None:
+        await query.answer(
+            DUEL_ERROR_POLICE_CALLED if police_call.outcome == POLICE_OUTCOME_IGNORED
+            else DUEL_ERROR_POLICE_ON_DUTY,
+            show_alert=True,
+        )
         return
     if get_challenger_duel_today(db, context.game.id, context.tg_user.id, today) is not None:
         await query.answer(DUEL_ERROR_ALREADY_CHALLENGED, show_alert=True)
@@ -291,7 +299,7 @@ async def handle_shop_police_callback(update: Update, context: ECallbackContext)
         [_back_button(owner_id)],
     ])
     await query.edit_message_text(
-        f"<b>{html_escape(POLICE_SHOP_NAME)}</b>\n\n{html_escape(POLICE_SHOP_DESCRIPTION)}",
+        f"<b>{html_escape(POLICE_SHOP_NAME)}</b>\n\n{html_escape(police_shop_description(c))}",
         parse_mode="HTML",
         reply_markup=keyboard,
     )
@@ -307,7 +315,7 @@ async def handle_shop_police_confirm_callback(update: Update, context: ECallback
         return
     config = get_config(update.effective_chat.id)
     c = config.constants
-    success, reason, _duels, achievement = call_police(
+    success, reason, result, achievement = call_police(
         context.db_session, context.game.id, context.tg_user.id,
         _today(current_datetime()),
     )
@@ -329,7 +337,7 @@ async def handle_shop_police_confirm_callback(update: Update, context: ECallback
         return
 
     caller_name = html_escape(context.tg_user.full_username())
-    text = POLICE_ANNOUNCEMENT.format(caller=caller_name)
+    text = format_police_announcement_html(context.db_session, caller_name, result)
     if achievement is not None:
         from bot.handlers.game.achievement_constants import get_achievement
         achievement_data = get_achievement(achievement.achievement_code)

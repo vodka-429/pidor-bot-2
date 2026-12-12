@@ -32,6 +32,10 @@ gameConfig:
     custom_phrase_enabled: true
     changelog_enabled: true
     duel_enabled: true
+    police_weight_normal: 40
+    police_weight_caught: 20
+    police_weight_ignored: 20
+    police_weight_shakedown: 20
   chat_overrides:
     "-1003932067905":
       random_start_enabled: true

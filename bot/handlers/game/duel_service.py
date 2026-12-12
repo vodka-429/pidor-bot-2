@@ -1,6 +1,8 @@
 """Раз на раз (coin duel) и вызов ментов (police)."""
 import logging
+import random
 import secrets
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from html import escape as html_escape
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -20,7 +22,7 @@ from bot.app.models import (
 )
 from bot.handlers.game.cbr_service import calculate_commission_amount
 from bot.handlers.game.coin_service import add_coins, get_balances, get_open_deposit_amounts
-from bot.handlers.game.config import get_config_by_game_id
+from bot.handlers.game.config import GameConstants, get_config_by_game_id
 from bot.handlers.game.deposit_service import (
     collect_deposit_part,
     get_arrested_deposit_ids,
@@ -37,6 +39,16 @@ from bot.handlers.game.text_static import (
     DUEL_RESULT_HEADER,
     DUEL_RESULT_LINE,
     DUEL_TIE_LINE,
+    POLICE_ANNOUNCEMENT,
+    POLICE_CAUGHT_ANNOUNCEMENT,
+    POLICE_CAUGHT_ANNOUNCEMENT_EMPTY,
+    POLICE_CAUGHT_ANNOUNCEMENT_NO_SHARES,
+    POLICE_DEPOSIT_CLOSED_SUFFIX,
+    POLICE_IGNORED_ANNOUNCEMENT,
+    POLICE_IGNORED_ANNOUNCEMENT_EMPTY,
+    POLICE_SHAKEDOWN_ANNOUNCEMENT,
+    POLICE_SHAKEDOWN_ANNOUNCEMENT_EMPTY,
+    format_days_ru,
 )
 from bot.handlers.game.transfer_service import get_or_create_chat_bank
 
@@ -50,6 +62,38 @@ DUEL_STATUS_CANCELLED = "cancelled"
 DUEL_STAKE_OPTIONS = (2, 5, 10, 20)
 
 POLICE_ACHIEVEMENT_CODE = "police_caller"
+
+# Исходы вызова ментов
+POLICE_OUTCOME_NORMAL = "normal"
+POLICE_OUTCOME_CAUGHT = "caught"
+POLICE_OUTCOME_IGNORED = "ignored"
+POLICE_OUTCOME_SHAKEDOWN = "shakedown"
+
+
+def choose_police_outcome(c: GameConstants) -> str:
+    """Случайный исход вызова ментов по весам; отрицательные веса - 0, все нули - normal."""
+    outcomes = (
+        POLICE_OUTCOME_NORMAL, POLICE_OUTCOME_CAUGHT,
+        POLICE_OUTCOME_IGNORED, POLICE_OUTCOME_SHAKEDOWN,
+    )
+    weights = [
+        max(c.police_weight_normal, 0), max(c.police_weight_caught, 0),
+        max(c.police_weight_ignored, 0), max(c.police_weight_shakedown, 0),
+    ]
+    if sum(weights) <= 0:
+        return POLICE_OUTCOME_NORMAL
+    return random.choices(outcomes, weights=weights, k=1)[0]
+
+
+@dataclass
+class PoliceResult:
+    """Итог вызова ментов (простые значения, доступные после commit)."""
+    outcome: str = POLICE_OUTCOME_NORMAL
+    duels: int = 0
+    amount: int = 0  # caught: сумма, розданная пострадавшим
+    shares: List[Tuple[int, int]] = field(default_factory=list)  # caught: (user_id, amount)
+    seizures: List[Tuple[int, int, bool]] = field(default_factory=list)  # shakedown: (user_id, amount, вклад закрыт)
+    cooldown_days: int = 0  # caught: новый кулдаун звонившего
 
 
 def _day_of_year(value: date) -> int:
@@ -244,7 +288,7 @@ def create_duel(
 
     Returns:
         (success, reason, duel). Коды ошибок: feature_disabled, not_registered,
-        police_on_duty, already_challenged, already_in_duel, target_busy, target_not_richer,
+        police_on_duty, police_called, already_challenged, already_in_duel, target_busy, target_not_richer,
         invalid_stake, insufficient_funds.
     """
     config = get_config_by_game_id(db_session, game_id)
@@ -261,8 +305,9 @@ def create_duel(
     db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
 
     fight_year, fight_day = get_duel_target_day(db_session, game_id, current_date, c.duel_same_day)
-    if get_police_call(db_session, game_id, fight_year, fight_day) is not None:
-        return False, "police_on_duty", None
+    police_call = get_police_call(db_session, game_id, fight_year, fight_day)
+    if police_call is not None:
+        return False, ("police_called" if police_call.outcome == POLICE_OUTCOME_IGNORED else "police_on_duty"), None
     if get_challenger_duel_today(db_session, game_id, challenger_id, current_date) is not None:
         return False, "already_challenged", None
     if get_player_duel(db_session, game_id, challenger_id, fight_year, fight_day) is not None:
@@ -445,8 +490,14 @@ def format_duels_block(db_session, duels: List[CoinDuel]) -> str:
     return "\n".join(lines)
 
 
-def get_police_cooldown_end(db_session, game_id: int, caller_id: int, cooldown_days: int) -> Optional[date]:
-    """Дата, с которой игрок снова может вызвать ментов (None — кулдауна не было)."""
+def get_police_cooldown_end(
+    db_session, game_id: int, caller_id: int, cooldown_days: int, caught_mult: int = 1
+) -> Optional[date]:
+    """
+    Дата, с которой игрок снова может вызвать ментов (None - кулдауна не было).
+
+    После исхода caught кулдаун умножается на caught_mult.
+    """
     last_call = db_session.exec(
         select(PoliceCall).where(
             PoliceCall.game_id == game_id,
@@ -455,7 +506,121 @@ def get_police_cooldown_end(db_session, game_id: int, caller_id: int, cooldown_d
     ).first()
     if last_call is None:
         return None
-    return last_call.call_date + timedelta(days=cooldown_days)
+    days = cooldown_days * caught_mult if last_call.outcome == POLICE_OUTCOME_CAUGHT else cooldown_days
+    return last_call.call_date + timedelta(days=days)
+
+
+def _refund_duels(db_session, duels: List[CoinDuel], now: datetime) -> None:
+    """Отменить дуэли и вернуть обе ставки без комиссии. Без коммита."""
+    for duel in duels:
+        add_coins(
+            db_session, duel.game_id, duel.challenger_id, duel.challenger_stake,
+            duel.created_year, "duel_refund", auto_commit=False,
+        )
+        # Часть ставки цели с вклада не списывалась: возвращать нечего, арест снимается отменой.
+        target_refund = duel.target_stake - (duel.target_deposit_part or 0)
+        if target_refund > 0:
+            add_coins(
+                db_session, duel.game_id, duel.target_id, target_refund,
+                duel.created_year, "duel_refund", auto_commit=False,
+            )
+        duel.status = DUEL_STATUS_CANCELLED
+        duel.resolved_at = now
+        db_session.add(duel)
+
+
+def _split_police_burned(
+    db_session, duels: List[CoinDuel], caller_id: int, burned: int, pay_year: int
+) -> List[Tuple[int, int]]:
+    """
+    caught: раздать сгоревшую часть цены вызова дуэлянтам (кроме звонившего) поровну,
+    остаток по одной монете первым по порядку дуэлей. Нулевые доли пропускаются. Без коммита.
+    """
+    recipients: List[int] = []
+    for duel in duels:
+        for user_id in (duel.challenger_id, duel.target_id):
+            if user_id != caller_id and user_id not in recipients:
+                recipients.append(user_id)
+    if not recipients or burned <= 0:
+        return []
+    base, rem = divmod(burned, len(recipients))
+    shares: List[Tuple[int, int]] = []
+    for index, user_id in enumerate(recipients):
+        amount = base + (1 if index < rem else 0)
+        if amount <= 0:
+            continue
+        add_coins(db_session, duels[0].game_id, user_id, amount, pay_year, "police_share", auto_commit=False)
+        shares.append((user_id, amount))
+    return shares
+
+
+def _confiscate_duels(
+    db_session, game_id: int, duels: List[CoinDuel], pay_year: int, now: datetime
+) -> List[Tuple[int, int, bool]]:
+    """
+    shakedown: все ставки дуэлей уходят в банк чата, дуэли отменяются. Арестованная часть
+    вклада цели изымается (вклад закрывается досрочно). Без коммита.
+    Возвращает [(user_id, сколько изъято, вклад закрыт)] по одному элементу на участника.
+    """
+    if not duels:
+        return []
+    bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
+    seized: Dict[int, List] = {}
+
+    def _note(user_id: int, amount: int, deposit_closed: bool = False) -> None:
+        entry = seized.setdefault(user_id, [0, False])
+        entry[0] += amount
+        entry[1] = entry[1] or deposit_closed
+
+    for duel in duels:
+        deposit_part = duel.target_deposit_part or 0
+        wallet_part = duel.target_stake - deposit_part
+        bank.balance += duel.challenger_stake + wallet_part
+        _note(duel.challenger_id, duel.challenger_stake)
+        _note(duel.target_id, wallet_part)
+        if deposit_part > 0 and duel.target_deposit_id is not None:
+            deposit = db_session.get(CoinDeposit, duel.target_deposit_id)
+            if deposit is not None and deposit.status == DEPOSIT_STATUS_OPEN:
+                collected = collect_deposit_part(db_session, deposit, deposit_part, pay_year, now)
+                bank.balance += collected
+                _note(duel.target_id, collected, deposit_closed=True)
+        duel.status = DUEL_STATUS_CANCELLED
+        duel.resolved_at = now
+        db_session.add(duel)
+    bank.updated_at = now
+    db_session.add(bank)
+    return [
+        (user_id, amount, closed) for user_id, (amount, closed) in seized.items() if amount > 0 or closed
+    ]
+
+
+def format_police_announcement_html(db_session, caller_name: str, result: PoliceResult) -> str:
+    """Текст объявления о вызове ментов по исходу. caller_name - уже экранированное имя."""
+    def _name(user_id: int) -> str:
+        return _user_name(db_session.get(TGUser, user_id))
+
+    if result.outcome == POLICE_OUTCOME_CAUGHT:
+        days = format_days_ru(result.cooldown_days)
+        if result.duels == 0:
+            return POLICE_CAUGHT_ANNOUNCEMENT_EMPTY.format(caller=caller_name, days=days)
+        if not result.shares:
+            return POLICE_CAUGHT_ANNOUNCEMENT_NO_SHARES.format(caller=caller_name, days=days)
+        shares = ", ".join(f"{_name(user_id)} +{amount}" for user_id, amount in result.shares)
+        return POLICE_CAUGHT_ANNOUNCEMENT.format(
+            caller=caller_name, amount=result.amount, shares=shares, days=days,
+        )
+    if result.outcome == POLICE_OUTCOME_IGNORED:
+        template = POLICE_IGNORED_ANNOUNCEMENT if result.duels else POLICE_IGNORED_ANNOUNCEMENT_EMPTY
+        return template.format(caller=caller_name)
+    if result.outcome == POLICE_OUTCOME_SHAKEDOWN:
+        if result.duels == 0:
+            return POLICE_SHAKEDOWN_ANNOUNCEMENT_EMPTY.format(caller=caller_name)
+        seizures = ", ".join(
+            f"{_name(user_id)} -{amount}" + (POLICE_DEPOSIT_CLOSED_SUFFIX if closed else "")
+            for user_id, amount, closed in result.seizures
+        )
+        return POLICE_SHAKEDOWN_ANNOUNCEMENT.format(caller=caller_name, seizures=seizures)
+    return POLICE_ANNOUNCEMENT.format(caller=caller_name)
 
 
 def call_police(
@@ -463,54 +628,62 @@ def call_police(
     game_id: int,
     caller_id: int,
     current_date: date,
-) -> Tuple[bool, str, List[CoinDuel], Optional[UserAchievement]]:
+) -> Tuple[bool, str, Optional[PoliceResult], Optional[UserAchievement]]:
     """
-    Вызвать ментов: отменить все дуэли дня разборок и вернуть обе ставки без комиссии.
+    Вызвать ментов. Исход выбирается случайно по весам police_weight_*:
+    normal - дуэли отменены, ставки возвращены; caught - то же, плюс сгоревшая часть цены
+    раздаётся дуэлянтам и кулдаун звонившего умножается; ignored - дуэли в силе, цена сгорает;
+    shakedown - дуэли отменены, все ставки уходят в банк.
 
     Returns:
-        (success, reason, refunded_duels, achievement). Коды ошибок: feature_disabled,
+        (success, reason, PoliceResult | None, achievement). Коды ошибок: feature_disabled,
         not_registered, already_called, cooldown:{YYYY-MM-DD}, insufficient_funds.
     """
     config = get_config_by_game_id(db_session, game_id)
     c = config.constants
     if not c.duel_enabled:
-        return False, "feature_disabled", [], None
+        return False, "feature_disabled", None, None
     if not _is_active_player(db_session, game_id, caller_id):
-        return False, "not_registered", [], None
+        return False, "not_registered", None, None
 
     db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
 
     fight_year, fight_day = get_duel_target_day(db_session, game_id, current_date, c.duel_same_day)
     if get_police_call(db_session, game_id, fight_year, fight_day) is not None:
-        return False, "already_called", [], None
+        return False, "already_called", None, None
 
-    cooldown_end = get_police_cooldown_end(db_session, game_id, caller_id, c.police_cooldown_days)
+    cooldown_end = get_police_cooldown_end(
+        db_session, game_id, caller_id, c.police_cooldown_days, c.police_caught_cooldown_mult
+    )
     if cooldown_end is not None and current_date < cooldown_end:
-        return False, f"cooldown:{cooldown_end.isoformat()}", [], None
+        return False, f"cooldown:{cooldown_end.isoformat()}", None, None
 
-    success, reason, _ = process_purchase(
+    success, reason, commission = process_purchase(
         db_session, game_id, caller_id, c.police_price, current_date.year, "police"
     )
     if not success:
-        return False, reason, [], None
+        return False, reason, None, None
+    # Комиссия уже ушла в банк внутри process_purchase; сгорает остальное.
+    burned = max(c.police_price - commission, 0)
 
+    outcome = choose_police_outcome(c)
     duels = get_pending_duels(db_session, game_id, fight_year, fight_day)
     now = datetime.utcnow()
-    for duel in duels:
-        add_coins(
-            db_session, game_id, duel.challenger_id, duel.challenger_stake,
-            duel.created_year, "duel_refund", auto_commit=False,
-        )
-        # Часть ставки цели с вклада не списывалась: возвращать нечего, арест снимается отменой.
-        target_refund = duel.target_stake - (duel.target_deposit_part or 0)
-        if target_refund > 0:
-            add_coins(
-                db_session, game_id, duel.target_id, target_refund,
-                duel.created_year, "duel_refund", auto_commit=False,
-            )
-        duel.status = DUEL_STATUS_CANCELLED
-        duel.resolved_at = now
-        db_session.add(duel)
+    result = PoliceResult(outcome=outcome)
+
+    if outcome == POLICE_OUTCOME_IGNORED:
+        cancelled = 0
+    elif outcome == POLICE_OUTCOME_SHAKEDOWN:
+        result.seizures = _confiscate_duels(db_session, game_id, duels, current_date.year, now)
+        cancelled = len(duels)
+    else:
+        _refund_duels(db_session, duels, now)
+        cancelled = len(duels)
+        if outcome == POLICE_OUTCOME_CAUGHT:
+            result.shares = _split_police_burned(db_session, duels, caller_id, burned, current_date.year)
+            result.amount = sum(amount for _, amount in result.shares)
+            result.cooldown_days = c.police_cooldown_days * c.police_caught_cooldown_mult
+    result.duels = cancelled
 
     db_session.add(PoliceCall(
         game_id=game_id,
@@ -519,7 +692,8 @@ def call_police(
         day=fight_day,
         call_date=current_date,
         price=c.police_price,
-        refunded_duels=len(duels),
+        refunded_duels=cancelled,
+        outcome=outcome,
     ))
 
     achievement = None
@@ -532,7 +706,7 @@ def call_police(
 
     db_session.commit()
     logger.info(
-        "Police called: game=%s caller=%s fight=%s-%s refunded_duels=%s",
-        game_id, caller_id, fight_year, fight_day, len(duels),
+        "Police called: game=%s caller=%s fight=%s-%s outcome=%s duels=%s",
+        game_id, caller_id, fight_year, fight_day, outcome, cancelled,
     )
-    return True, "success", duels, achievement
+    return True, "success", result, achievement
