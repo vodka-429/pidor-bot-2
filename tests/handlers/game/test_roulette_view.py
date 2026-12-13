@@ -123,7 +123,7 @@ def test_format_bets_compact_won_and_lost():
 
 def test_format_bets_compact_groups_numbers_by_amount_and_outcome():
     bets = {"n30": 5, "n29": 5, "n7": 5, "n13": 5, "n1": 10}
-    assert format_bets_compact(bets, 30) == "<s>№1 10</s>, №30 5, <s>№7, 13, 29 по 5</s>"
+    assert format_bets_compact(bets, 30) == "<s>№1 10</s>, <s>№7, 13, 29 по 5</s>, №30 5"
     assert format_bets_compact({"n3": 5, "n1": 5}, 3) == "<s>№1 5</s>, №3 5"
 
 

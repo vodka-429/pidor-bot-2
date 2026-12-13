@@ -396,7 +396,7 @@ def test_final_text_lists_bets_per_player():
     assert "d1rty +30 🪙 — 🔴 30" in text
     assert "po&lt; −15 🪙 — Чёт 10, <s>№8 25</s>" in text
     assert "kanst −5 🪙 — <s>⚫ 5</s>" in text
-    assert "nastya −10 🪙 — №30 5, <s>№7, 13, 29 по 5</s>" in text
+    assert "nastya −10 🪙 — <s>№7, 13, 29 по 5</s>, №30 5" in text
     assert "🤝 При своих:\neven1 — 🔴 6\nbare" in text
 
 
