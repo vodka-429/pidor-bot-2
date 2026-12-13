@@ -4,10 +4,11 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.handlers.game.roulette_service import ALL_FIELDS, OUTSIDE_FIELDS, number_color
+from bot.handlers.game.roulette_service import ALL_FIELDS, OUTSIDE_FIELDS, field_wins, number_color
 from bot.handlers.game.text_static import (
     ROULETTE_COLORS,
     ROULETTE_FIELD_NAMES,
+    ROULETTE_FIELD_SHORT_NAMES,
     ROULETTE_TABLE_BANK,
     ROULETTE_TABLE_BETS_HEADER,
     ROULETTE_TABLE_CLOSED,
@@ -42,6 +43,35 @@ def _field_sort_key(code: str) -> Tuple[int, int]:
     if code in OUTSIDE_FIELDS:
         return 0, OUTSIDE_FIELDS.index(code)
     return 1, int(code[1:])
+
+
+def format_bets_compact(bets: Dict[str, int], number: int) -> str:
+    """
+    Ставки игрока одной строкой для итога вращения (HTML): выигравшие как есть,
+    проигравшие в <s>. Числа с одинаковой суммой и исходом склеиваются: '№7, 13, 29 по 5'.
+    """
+    items: List[Tuple[int, str]] = []  # (ключ порядка, текст)
+    number_groups: Dict[Tuple[int, bool], List[int]] = {}
+    for code in sorted((c for c in bets if c in ALL_FIELDS), key=_field_sort_key):
+        amount = bets[code]
+        if amount <= 0:
+            continue
+        won = field_wins(code, number)
+        if code in OUTSIDE_FIELDS:
+            text = f"{ROULETTE_FIELD_SHORT_NAMES[code]} {amount}"
+            items.append((OUTSIDE_FIELDS.index(code), text if won else f"<s>{text}</s>"))
+        else:
+            number_groups.setdefault((amount, won), []).append(int(code[1:]))
+    numbers_items: List[Tuple[int, str]] = []
+    for (amount, won), nums in number_groups.items():
+        nums.sort()
+        if len(nums) == 1:
+            text = f"№{nums[0]} {amount}"
+        else:
+            text = f"№{nums[0]}, " + ", ".join(str(n) for n in nums[1:]) + f" по {amount}"
+        numbers_items.append((nums[0], text if won else f"<s>{text}</s>"))
+    numbers_items.sort(key=lambda item: item[0])
+    return ", ".join(text for _, text in items + numbers_items)
 
 
 def group_bets_by_field(

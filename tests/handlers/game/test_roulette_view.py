@@ -5,6 +5,7 @@ from bot.handlers.game.roulette_view import (
     MAX_TABLE_TEXT_LENGTH,
     build_table_keyboard,
     field_title,
+    format_bets_compact,
     format_number,
     group_bets_by_field,
     render_closed_table_text,
@@ -112,3 +113,25 @@ def test_number_buttons_are_colored_by_wheel():
     assert buttons["rl_7_n2"].style is None
     assert buttons["rl_7_n0"].style == "success"
     assert buttons["rl_7_red"].style is None
+
+
+def test_format_bets_compact_won_and_lost():
+    assert format_bets_compact({"red": 30}, 30) == "🔴 30"
+    assert format_bets_compact({"black": 5}, 30) == "<s>⚫ 5</s>"
+    assert format_bets_compact({"n8": 25, "even": 10}, 30) == "Чёт 10, <s>№8 25</s>"
+
+
+def test_format_bets_compact_groups_numbers_by_amount_and_outcome():
+    bets = {"n30": 5, "n29": 5, "n7": 5, "n13": 5, "n1": 10}
+    assert format_bets_compact(bets, 30) == "<s>№1 10</s>, <s>№7, 13, 29 по 5</s>, №30 5"
+    assert format_bets_compact({"n3": 5, "n1": 5}, 3) == "<s>№1 5</s>, №3 5"
+
+
+def test_format_bets_compact_order_outside_before_numbers():
+    bets = {"n5": 1, "d3": 2, "red": 3, "low": 4}
+    assert format_bets_compact(bets, 5) == "🔴 3, 1–18 4, <s>25–36 2</s>, №5 1"
+
+
+def test_format_bets_compact_zero_and_empty():
+    assert format_bets_compact({"n0": 5, "red": 5, "even": 5}, 0) == "<s>🔴 5</s>, <s>Чёт 5</s>, №0 5"
+    assert format_bets_compact({}, 7) == ""

@@ -598,6 +598,18 @@ def test_spin_pays_winners_and_returns_remainder(env):
     assert _bank(session, game) == BANK - 185
 
 
+def test_spin_fills_bets_by_user_aggregating_taps(env):
+    session, game, players, _ = env
+    table = _table(session, game, players)
+    _bet(session, game, players[0], table, "red", 10)
+    _bet(session, game, players[0], table, "red")
+    _bet(session, game, players[0], table, "even")
+    _bet(session, game, players[1], table, "black", 5)
+    spin = _spin(session, game, 1)
+    assert spin.bets_by_user[players[0].id] == {"red": 20, "even": 10}
+    assert spin.bets_by_user[players[1].id] == {"black": 5}
+
+
 def test_spin_zero_takes_outside_bets(env):
     session, game, players, _ = env
     table = _table(session, game, players)
