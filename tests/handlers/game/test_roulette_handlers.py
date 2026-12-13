@@ -351,10 +351,11 @@ async def test_pinned_service_message_is_deleted_only_for_table(env):
 
 # ---------------------------------------------------------------- spin announcement
 
-def _spin(number, per_user, house_net, message_id=500, empty=False):
+def _spin(number, per_user, house_net, message_id=500, empty=False, bets_by_user=None):
     return SpinResult(
         table_id=1, message_id=message_id, number=number, per_user=per_user, house_net=house_net,
         loser_ids=[u for u, s, p in per_user if p < s], empty=empty,
+        bets_by_user=bets_by_user or {},
     )
 
 
@@ -373,10 +374,36 @@ async def test_announce_plays_frames_then_result_and_unpins():
     assert "🔴" in final and "7" in final
     assert "Вася +10" in final
     assert ROULETTE_LOSERS_HEADER in final and "Петя&lt; −5" in final
-    assert "При своих: Коля" in final
+    assert "При своих:" in final and "Коля" in final
     assert "Казино в минусе: −5" in final
     assert sleep.await_count == len(ROULETTE_SPIN_FRAMES)
     bot.unpin_chat_message.assert_awaited_once_with(CHAT_ID, message_id=500)
+
+
+def test_final_text_lists_bets_per_player():
+    spin = _spin(
+        30, [(1, 30, 60), (2, 35, 20), (3, 5, 0), (4, 20, 10), (5, 6, 6), (6, 3, 3)], house_net=0,
+        bets_by_user={
+            1: {"red": 30},
+            2: {"even": 10, "n8": 25},
+            3: {"black": 5},
+            4: {"n30": 5, "n7": 5, "n13": 5, "n29": 5},
+            5: {"red": 6},
+            6: {},
+        },
+    )
+    text = rh._format_final_text(spin, {1: "d1rty", 2: "po<", 3: "kanst", 4: "nastya", 5: "even1", 6: "bare"})
+    assert "d1rty +30 🪙 — 🔴 30" in text
+    assert "po&lt; −15 🪙 — Чёт 10, <s>№8 25</s>" in text
+    assert "kanst −5 🪙 — <s>⚫ 5</s>" in text
+    assert "nastya −10 🪙 — №30 5, <s>№7, 13, 29 по 5</s>" in text
+    assert "🤝 При своих:\neven1 — 🔴 6\nbare" in text
+
+
+def test_final_text_without_bets_keeps_old_lines():
+    spin = _spin(7, [(1, 10, 20), (2, 5, 0)], house_net=-5)
+    text = rh._format_final_text(spin, {1: "A", 2: "B"})
+    assert "A +10 🪙\n" in text + "\n" and " — " not in text
 
 
 async def test_announce_zero_text():

@@ -858,7 +858,9 @@ ROULETTE_WINNERS_HEADER = "🏆 <b>Выиграли:</b>"
 ROULETTE_WIN_LINE = "{user} +{net} 🪙"
 ROULETTE_LOSERS_HEADER = "🎵 <b>Крутится рулетка, играет джаз\nТы проиграл - ты пидарас!</b>"
 ROULETTE_LOSE_LINE = "{user} −{net} 🪙"
-ROULETTE_EVEN_LINE = "🤝 При своих: {users}"
+ROULETTE_EVEN_HEADER = "🤝 При своих:"
+ROULETTE_EVEN_LINE = "{user} — {bets}"
+ROULETTE_NET_BETS_SEP = " — "
 ROULETTE_ZERO_TEXT = "🟢 Зеро! Все внешние ставки уходят казино."
 ROULETTE_HOUSE_LINE_PLUS = "🏦 Казино в плюсе: +{net} 💰 в банк чата"
 ROULETTE_HOUSE_LINE_MINUS = "🏦 Казино в минусе: −{net} 💰 из банка чата"
@@ -876,6 +878,13 @@ ROULETTE_FIELD_NAMES = {
     "d1": "1–12",
     "d2": "13–24",
     "d3": "25–36",
+}
+
+# Короткие названия для строк итога вращения
+ROULETTE_FIELD_SHORT_NAMES = {
+    **ROULETTE_FIELD_NAMES,
+    "red": "🔴",
+    "black": "⚫",
 }
 
 ROULETTE_TOAST_BET = "Ставка {amount} на {field} · баланс {balance} · на столе {user_total}/{limit}"

@@ -32,6 +32,7 @@ from bot.handlers.game.roulette_service import (
 from bot.handlers.game.roulette_view import (
     build_table_keyboard,
     field_title,
+    format_bets_compact,
     group_bets_by_field,
     render_closed_table_text,
     render_table_text,
@@ -51,7 +52,9 @@ from bot.handlers.game.text_static import (
     ROULETTE_ERROR_TABLE_CLOSED,
     ROULETTE_ERROR_TABLE_LIMIT,
     ROULETTE_ERROR_WINDOW_CLOSED,
+    ROULETTE_EVEN_HEADER,
     ROULETTE_EVEN_LINE,
+    ROULETTE_NET_BETS_SEP,
     ROULETTE_HOUSE_LINE_MINUS,
     ROULETTE_HOUSE_LINE_PLUS,
     ROULETTE_HOUSE_LINE_ZERO,
@@ -360,35 +363,44 @@ def load_spin_names(db_session, spin) -> Dict[int, str]:
     return _user_names(db_session, [user_id for user_id, _, _ in spin.per_user])
 
 
+def _with_bets(line: str, bets: str) -> str:
+    return f"{line}{ROULETTE_NET_BETS_SEP}{bets}" if bets else line
+
+
 def _format_final_text(spin, names: Dict[int, str]) -> str:
     number = spin.number
     parts = [ROULETTE_RESULT_NUMBER.format(number=number, color=ROULETTE_COLORS[number_color(number)])]
     if number == 0:
         parts.append(ROULETTE_ZERO_TEXT)
 
+    bets_by_user = getattr(spin, "bets_by_user", None) or {}
     winners, losers, even = [], [], []
     for user_id, staked, paid in spin.per_user:
         name = html_escape(names.get(user_id, "?"))
+        bets = format_bets_compact(bets_by_user.get(user_id) or {}, number)
         net = paid - staked
         if net > 0:
-            winners.append((net, name))
+            winners.append((net, name, bets))
         elif net < 0:
-            losers.append((-net, name))
+            losers.append((-net, name, bets))
         else:
-            even.append(name)
+            even.append((name, bets))
     sections = []
     if winners:
         winners.sort(key=lambda item: -item[0])
         sections.append("\n".join(
-            [ROULETTE_WINNERS_HEADER] + [ROULETTE_WIN_LINE.format(user=n, net=v) for v, n in winners]
+            [ROULETTE_WINNERS_HEADER] + [_with_bets(ROULETTE_WIN_LINE.format(user=n, net=v), b) for v, n, b in winners]
         ))
     if losers:
         losers.sort(key=lambda item: -item[0])
         sections.append("\n".join(
-            [ROULETTE_LOSERS_HEADER] + [ROULETTE_LOSE_LINE.format(user=n, net=v) for v, n in losers]
+            [ROULETTE_LOSERS_HEADER] + [_with_bets(ROULETTE_LOSE_LINE.format(user=n, net=v), b) for v, n, b in losers]
         ))
     if even:
-        sections.append(ROULETTE_EVEN_LINE.format(users=", ".join(even)))
+        sections.append("\n".join(
+            [ROULETTE_EVEN_HEADER]
+            + [ROULETTE_EVEN_LINE.format(user=n, bets=b) if b else n for n, b in even]
+        ))
     if spin.house_net > 0:
         sections.append(ROULETTE_HOUSE_LINE_PLUS.format(net=spin.house_net))
     elif spin.house_net < 0:

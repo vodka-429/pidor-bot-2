@@ -446,6 +446,7 @@ class SpinResult:
     house_net: int = 0
     loser_ids: List[int] = dc_field(default_factory=list)
     empty: bool = False
+    bets_by_user: Dict[int, Dict[str, int]] = dc_field(default_factory=dict)  # {user_id: {field: сумма}}
 
 
 def spin_open_table(
@@ -488,7 +489,10 @@ def spin_open_table(
     number = roll_number()
     staked: Dict[int, int] = {}
     paid: Dict[int, int] = {}
+    bets_by_user: Dict[int, Dict[str, int]] = {}
     for bet in rows:
+        user_bets = bets_by_user.setdefault(bet.user_id, {})
+        user_bets[bet.field] = user_bets.get(bet.field, 0) + bet.amount
         staked[bet.user_id] = staked.get(bet.user_id, 0) + bet.amount
         paid.setdefault(bet.user_id, 0)
         if field_wins(bet.field, number):
@@ -530,4 +534,5 @@ def spin_open_table(
         per_user=per_user,
         house_net=total_staked - total_paid,
         loser_ids=[user_id for user_id, s, p in per_user if p < s],
+        bets_by_user=bets_by_user,
     )
