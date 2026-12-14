@@ -2375,7 +2375,7 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
 @ensure_game
 async def handle_reroll_callback(update: Update, context: GECallbackContext):
     """Обработчик нажатия кнопки перевыбора."""
-    from bot.handlers.game.reroll_service import can_reroll, execute_reroll
+    from bot.handlers.game.reroll_service import can_reroll, execute_reroll, reroll_winner_reward
     from bot.handlers.game.shop_service import can_afford
     from bot.handlers.game.coin_service import get_balance
     from bot.handlers.game.text_static import get_reroll_messages
@@ -2441,7 +2441,7 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
     current_date = current_dt.date()
     immunity_enabled = is_immunity_enabled(current_dt)
 
-    old_winner, new_winner, selection_result, awarded_achievements = execute_reroll(
+    old_winner, new_winner, selection_result, awarded_achievements, coin_swap = execute_reroll(
         context.db_session, game_id, year, day,
         context.tg_user.id, players, current_date, immunity_enabled
     )
@@ -2519,13 +2519,23 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
     from bot.handlers.game.achievement_service import format_achievements_block
     achievements_info = format_achievements_block(awarded_achievements)
 
+    # Награда нового победителя: при самопидоре — с множителем и отдельной строкой
+    new_winner_coins, is_self_pidor = reroll_winner_reward(
+        config.constants, new_winner.id, context.tg_user.id
+    )
+    if is_self_pidor:
+        new_winner_coins_line = reroll_msgs['self_pidor_coins_line'].format(amount=new_winner_coins)
+    else:
+        new_winner_coins_line = reroll_msgs['new_winner_coins_line'].format(
+            new_winner_name=new_winner_name, amount=new_winner_coins
+        )
+
     await update.effective_chat.send_message(
         reroll_msgs['announcement'].format(
             initiator_name=initiator_name,
             old_winner_name=old_winner_name,
             winner_announcement=winner_announcement,
-            new_winner_name=new_winner_name,
-            new_winner_coins=config.constants.coins_per_win,
+            new_winner_coins_line=new_winner_coins_line,
             protection_info=protection_info,
             double_chance_info=double_chance_info,
             predictions_info=predictions_info,
@@ -2533,6 +2543,21 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
         ),
         parse_mode="HTML"
     )
+
+    # Сообщение о свопе монет (если сработал), как в /pidor
+    if coin_swap:
+        rich_user, winner_before, rich_coins, delta = coin_swap
+        await update.effective_chat.send_message(
+            COIN_SWAP_MESSAGE.format(
+                poor_name=new_winner_name,
+                rich_name=html_escape(rich_user.full_username()),
+                poor_before=winner_before,
+                poor_after=winner_before + delta,
+                rich_before=rich_coins,
+                rich_after=rich_coins - delta,
+            ),
+            parse_mode="HTML"
+        )
 
     logger.info(
         f"Reroll completed: initiator {context.tg_user.id}, "

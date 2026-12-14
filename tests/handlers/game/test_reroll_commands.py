@@ -117,7 +117,8 @@ async def test_disabled_reroll_callback_is_handled_without_service_call(
     execute_reroll.assert_not_called()
 
 
-async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awarded, give_coins_enabled=True):
+async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awarded, give_coins_enabled=True,
+                               new_winner_id=7, coin_swap=None, constants_overrides=None):
     from bot.handlers.game.commands import handle_reroll_callback
     from bot.handlers.game.selection_service import SelectionResult
 
@@ -139,7 +140,9 @@ async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awa
 
     config = ChatConfig(
         chat_id=mock_update.effective_chat.id,
-        constants=GameConstants(reroll_enabled=True, give_coins_enabled=give_coins_enabled),
+        constants=GameConstants(
+            reroll_enabled=True, give_coins_enabled=give_coins_enabled, **(constants_overrides or {})
+        ),
     )
     # Состояние дня после перевыбора: кнопка перевыборов недоступна, пидор - новый.
     mocker.patch(
@@ -156,19 +159,20 @@ async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awa
 
     old_winner = MagicMock()
     old_winner.full_username.return_value = "OldGuy"
-    new_winner = MagicMock(id=7)
+    new_winner = MagicMock(id=new_winner_id)
     new_winner.full_username.return_value = "NewGuy"
     selection = SelectionResult(
         winner=new_winner, had_immunity=False, had_double_chance=False, all_protected=False
     )
     mocker.patch(
         "bot.handlers.game.reroll_service.execute_reroll",
-        return_value=(old_winner, new_winner, selection, awarded),
+        return_value=(old_winner, new_winner, selection, awarded, coin_swap),
     )
 
     await handle_reroll_callback(mock_update, mock_context)
     mock_update.last_reroll_query = query
-    return mock_update.effective_chat.send_message.await_args.args[0], new_winner
+    mock_update.sent_texts = [c.args[0] for c in mock_update.effective_chat.send_message.await_args_list]
+    return mock_update.sent_texts[0], new_winner
 
 
 @pytest.mark.asyncio
@@ -218,3 +222,56 @@ async def test_reroll_removes_keyboard_when_give_coins_disabled(mock_update, moc
     query = mock_update.last_reroll_query
     query.edit_message_reply_markup.assert_awaited_once()
     assert query.edit_message_reply_markup.await_args.kwargs["reply_markup"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reroll_message_regular_winner_line(mock_update, mock_context, mock_game, mocker):
+    text, _ = await _run_reroll_callback(
+        mock_update, mock_context, mock_game, mocker, [],
+        constants_overrides={"coins_per_win": 10, "self_pidor_multiplier": 2},
+    )
+
+    assert "🎉 NewGuy: +10 пидор-койн(ов)" in text
+    assert "Сам себе пидор!" not in text
+    assert "{" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reroll_message_self_pidor_line(mock_update, mock_context, mock_game, mocker):
+    achievement = MagicMock(achievement_code="first_blood")
+    achievement.user.full_username.return_value = "@testuser"
+
+    text, _ = await _run_reroll_callback(
+        mock_update, mock_context, mock_game, mocker, [achievement],
+        new_winner_id=mock_context.tg_user.id,
+        constants_overrides={"coins_per_win": 10, "self_pidor_multiplier": 2},
+    )
+
+    assert "🎉 Сам себе пидор! +20 пидор-койн(ов)" in text
+    assert "NewGuy: +" not in text
+    assert "{" not in text and "}" not in text
+    assert text.index("Новые достижения") > text.index("Сам себе пидор!")
+    # no swap -> only the announcement is sent
+    assert len(mock_update.sent_texts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reroll_self_pidor_sends_coin_swap_message(mock_update, mock_context, mock_game, mocker):
+    rich = MagicMock()
+    rich.full_username.return_value = "RichGuy"
+
+    await _run_reroll_callback(
+        mock_update, mock_context, mock_game, mocker, [],
+        new_winner_id=mock_context.tg_user.id,
+        coin_swap=(rich, 5, 100, 95),
+        constants_overrides={"coins_per_win": 10, "self_pidor_multiplier": 2, "coin_swap_enabled": True},
+    )
+
+    assert len(mock_update.sent_texts) == 2
+    swap_text = mock_update.sent_texts[1]
+    assert "Перераспределение богатства" in swap_text
+    assert "<b>NewGuy</b>: 5 → 100" in swap_text
+    assert "<b>RichGuy</b>: 100 → 5" in swap_text

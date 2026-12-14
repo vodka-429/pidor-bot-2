@@ -404,7 +404,7 @@ def test_reroll_awards_first_blood_to_new_winner(scheduled_game, mocker):
     year, day = _reroll_env(env, 1, today_winner_idx=0)
     _force_winner(mocker, env.players[1])
 
-    old, new, _, awarded = _reroll(env, year, day)
+    old, new, _, awarded, _ = _reroll(env, year, day)
 
     assert new.id == env.players[1].id
     assert [a.achievement_code for a in awarded] == ['first_blood']
@@ -417,7 +417,7 @@ def test_reroll_awards_streak_to_yesterdays_winner(scheduled_game, mocker):
     year, day = _reroll_env(env, 1, today_winner_idx=0, previous_winner_idx=1)
     _force_winner(mocker, env.players[1])
 
-    _, _, _, awarded = _reroll(env, year, day)
+    _, _, _, awarded, _ = _reroll(env, year, day)
 
     # two wins in the year, so no first blood; streak of two days
     assert [a.achievement_code for a in awarded] == ['streak_2']
@@ -436,7 +436,7 @@ def test_reroll_same_player_does_not_duplicate_achievements(scheduled_game, mock
     assert tx_before == 1
     _force_winner(mocker, env.players[0])
 
-    _, _, _, awarded = _reroll(env, year, day)
+    _, _, _, awarded, _ = _reroll(env, year, day)
 
     assert awarded == []
     assert len(env.session.exec(select(UserAchievement)).all()) == 1
@@ -467,7 +467,7 @@ def test_reroll_respects_achievements_disabled(scheduled_game, mocker):
     env.config.constants.achievements_enabled = False
     _force_winner(mocker, env.players[1])
 
-    _, _, _, awarded = _reroll(env, year, day)
+    _, _, _, awarded, _ = _reroll(env, year, day)
 
     assert awarded == []
     assert _achievements(env, env.players[1]) == set()
