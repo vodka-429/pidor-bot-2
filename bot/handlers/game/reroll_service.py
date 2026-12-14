@@ -2,13 +2,13 @@
 import logging
 import random
 from datetime import date
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from sqlmodel import select
 
 from bot.app.models import GameResult, TGUser, UserAchievement
 from bot.handlers.game.achievement_service import check_and_award_achievements
-from bot.handlers.game.coin_service import add_coins
+from bot.handlers.game.coin_service import add_coins, compute_redistribution_swap
 from bot.handlers.game.shop_service import spend_coins, can_afford
 from bot.handlers.game.config import get_config_by_game_id
 from bot.handlers.game.selection_service import SelectionResult
@@ -46,6 +46,22 @@ def can_reroll(db_session, game_id: int, year: int, day: int) -> bool:
     return is_available
 
 
+def reroll_winner_reward(constants, new_winner_id: int, initiator_id: int) -> Tuple[int, bool]:
+    """
+    Награда нового победителя перевыбора.
+
+    Если новый пидор — сам инициатор перевыбора (самопидор), награда умножается
+    на self_pidor_multiplier, как в обычном /pidor.
+
+    Returns:
+        (сумма награды, is_self_pidor)
+    """
+    is_self_pidor = new_winner_id == initiator_id
+    if is_self_pidor:
+        return constants.coins_per_win * constants.self_pidor_multiplier, True
+    return constants.coins_per_win, False
+
+
 def execute_reroll(
     db_session,
     game_id: int,
@@ -55,13 +71,15 @@ def execute_reroll(
     players: List[TGUser],
     current_date: date,
     immunity_enabled: bool = True
-) -> Tuple[TGUser, TGUser, SelectionResult, List[UserAchievement]]:
+) -> Tuple[TGUser, TGUser, SelectionResult, List[UserAchievement], Optional[Tuple[TGUser, int, int, int]]]:
     """
     Выполнить перевыбор.
 
     ВАЖНО: Первый победитель СОХРАНЯЕТ свои койны!
     Новый победитель тоже получает койны.
     Оба победителя получают награду.
+    Если новый победитель — инициатор перевыбора (самопидор), награда умножается
+    на self_pidor_multiplier, и при coin_swap_enabled срабатывает своп монет, как в /pidor.
 
     Args:
         db_session: Сессия базы данных
@@ -74,10 +92,12 @@ def execute_reroll(
         immunity_enabled: Включена ли защита (по умолчанию True)
 
     Returns:
-        Кортеж (старый_победитель, новый_победитель, selection_result, awarded_achievements)
+        Кортеж (старый_победитель, новый_победитель, selection_result, awarded_achievements, coin_swap)
         где selection_result содержит метаданные о выборе (защита, двойной шанс),
-        а awarded_achievements — достижения, выданные новому победителю
-        (у старого победителя достижения не отбираются)
+        awarded_achievements — достижения, выданные новому победителю
+        (у старого победителя достижения не отбираются),
+        а coin_swap — результат compute_redistribution_swap (rich_user, winner_before,
+        rich_coins, delta) или None, если своп не сработал
 
     Raises:
         ValueError: Если GameResult не найден или игроки пусты, или если reroll отключен
@@ -139,6 +159,22 @@ def execute_reroll(
 
     # Получаем награду за победу из конфигурации
     coins_per_win = config.constants.coins_per_win
+    new_winner_reward, is_self_pidor = reroll_winner_reward(
+        config.constants, new_winner.id, initiator_id
+    )
+
+    # Своп монет при самопидоре, как в /pidor. Балансы считаются после списания
+    # цены перевыбора, но до наград этого перевыбора (защита, победа, предсказания, достижения).
+    coin_swap = None
+    if is_self_pidor and config.constants.coin_swap_enabled:
+        coin_swap = compute_redistribution_swap(
+            db_session, game_id, year, new_winner, players, include_deposits=True,
+        )
+        if coin_swap:
+            rich_user, _, _, delta = coin_swap
+            add_coins(db_session, game_id, new_winner.id, delta, year, "coin_swap_receive", auto_commit=False)
+            spend_coins(db_session, game_id, rich_user.id, delta, year, "coin_swap_give", auto_commit=False)
+            logger.info(f"Coin swap during reroll: {new_winner.id} +{delta}, {rich_user.id} -{delta}")
 
     # Если сработала защита при перевыборе - начисляем койны защищённому и покупателю
     if selection_result.had_immunity and selection_result.protected_player:
@@ -161,8 +197,10 @@ def execute_reroll(
     db_session.add(game_result)
 
     # Начисляем койны новому победителю (даже если это тот же человек - двойная награда!)
-    add_coins(db_session, game_id, new_winner.id, coins_per_win, year, "pidor_win_reroll", auto_commit=False)
-    logger.info(f"Added {coins_per_win} coins to new winner {new_winner.id}")
+    # Самопидор (новый победитель == инициатор) получает награду с множителем.
+    reward_reason = "self_pidor_win_reroll" if is_self_pidor else "pidor_win_reroll"
+    add_coins(db_session, game_id, new_winner.id, new_winner_reward, year, reward_reason, auto_commit=False)
+    logger.info(f"Added {new_winner_reward} coins to new winner {new_winner.id} ({reward_reason})")
 
     # Обрабатываем предсказания для нового победителя
     from bot.handlers.game.prediction_service import process_predictions_for_reroll
@@ -185,5 +223,5 @@ def execute_reroll(
         f"initiator {initiator_id} in game {game_id} for {year}-{day}"
     )
 
-    return old_winner, new_winner, selection_result, awarded_achievements
+    return old_winner, new_winner, selection_result, awarded_achievements, coin_swap
 

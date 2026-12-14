@@ -91,7 +91,7 @@ def test_execute_reroll_updates_game_result(mock_db_session, sample_players):
     game_id = 1
     year = 2024
     day = 100
-    initiator_id = 2
+    initiator_id = 3  # not the new winner (id 2): regular reroll, not self-pidor
     old_winner_id = 1
 
     # Mock GameResult
@@ -145,7 +145,7 @@ def test_execute_reroll_updates_game_result(mock_db_session, sample_players):
         mock_selection_result.protected_player = None
         mock_select.return_value = mock_selection_result
 
-        old_winner_result, new_winner_result, selection_result, awarded_achievements = execute_reroll(
+        old_winner_result, new_winner_result, selection_result, awarded_achievements, coin_swap = execute_reroll(
             mock_db_session, game_id, year, day, initiator_id, sample_players, current_date
         )
 
@@ -235,7 +235,7 @@ def test_execute_reroll_allows_same_winner(mock_db_session, sample_players):
         mock_selection_result.protected_player = None
         mock_select.return_value = mock_selection_result
 
-        old_winner_result, new_winner_result, selection_result, awarded_achievements = execute_reroll(
+        old_winner_result, new_winner_result, selection_result, awarded_achievements, coin_swap = execute_reroll(
             mock_db_session, game_id, year, day, initiator_id, sample_players, current_date
         )
 
@@ -398,7 +398,7 @@ def test_execute_reroll_preserves_old_winner_coins(mock_db_session, sample_playe
     game_id = 1
     year = 2024
     day = 100
-    initiator_id = 2
+    initiator_id = 3
     old_winner_id = 1
 
     # Mock GameResult
@@ -449,7 +449,7 @@ def test_execute_reroll_preserves_old_winner_coins(mock_db_session, sample_playe
         mock_selection_result.protected_player = None
         mock_select.return_value = mock_selection_result
 
-        _, _, _, _ = execute_reroll(mock_db_session, game_id, year, day, initiator_id, sample_players, current_date)
+        _, _, _, _, _ = execute_reroll(mock_db_session, game_id, year, day, initiator_id, sample_players, current_date)
 
     # Verify spend_coins was called ONLY for initiator, NOT for old winner
     assert mock_spend.call_count == 1
@@ -534,7 +534,7 @@ def test_execute_reroll_with_immunity_protection(mock_db_session, sample_players
 
         mock_config.constants.immunity_buyer_reward = 30
 
-        old_winner_result, new_winner_result, selection_result, awarded_achievements = execute_reroll(
+        old_winner_result, new_winner_result, selection_result, awarded_achievements, coin_swap = execute_reroll(
             mock_db_session, game_id, year, day, initiator_id, sample_players, current_date
         )
 
@@ -569,7 +569,7 @@ def test_execute_reroll_with_double_chance(mock_db_session, sample_players):
     game_id = 1
     year = 2024
     day = 100
-    initiator_id = 2
+    initiator_id = 3
     old_winner_id = 1
 
     # Mock GameResult
@@ -625,7 +625,7 @@ def test_execute_reroll_with_double_chance(mock_db_session, sample_players):
         mock_selection_result.protected_player = None
         mock_select.return_value = mock_selection_result
 
-        old_winner_result, new_winner_result, selection_result, awarded_achievements = execute_reroll(
+        old_winner_result, new_winner_result, selection_result, awarded_achievements, coin_swap = execute_reroll(
             mock_db_session, game_id, year, day, initiator_id, sample_players, current_date
         )
 
@@ -659,7 +659,7 @@ def test_execute_reroll_when_all_protected(mock_db_session, sample_players):
     game_id = 1
     year = 2024
     day = 100
-    initiator_id = 2
+    initiator_id = 3
     old_winner_id = 1
 
     # Mock GameResult
@@ -714,7 +714,7 @@ def test_execute_reroll_when_all_protected(mock_db_session, sample_players):
         mock_selection_result.protected_player = None
         mock_select.return_value = mock_selection_result
 
-        old_winner_result, new_winner_result, selection_result, awarded_achievements = execute_reroll(
+        old_winner_result, new_winner_result, selection_result, awarded_achievements, coin_swap = execute_reroll(
             mock_db_session, game_id, year, day, initiator_id, sample_players, current_date
         )
 
@@ -747,7 +747,7 @@ def test_reroll_returns_correct_selection_result(mock_db_session, sample_players
     game_id = 1
     year = 2024
     day = 100
-    initiator_id = 2
+    initiator_id = 3
     old_winner_id = 1
 
     # Mock GameResult
@@ -803,7 +803,7 @@ def test_reroll_returns_correct_selection_result(mock_db_session, sample_players
         mock_selection_result.protected_player = None
         mock_select.return_value = mock_selection_result
 
-        old_winner_result, new_winner_result, selection_result, awarded_achievements = execute_reroll(
+        old_winner_result, new_winner_result, selection_result, awarded_achievements, coin_swap = execute_reroll(
             mock_db_session, game_id, year, day, initiator_id, sample_players, current_date
         )
 
@@ -833,7 +833,7 @@ def test_reroll_returns_correct_selection_result(mock_db_session, sample_players
 @pytest.mark.unit
 def test_execute_reroll_awards_achievements_to_new_winner_before_commit(mock_db_session, sample_players):
     """Achievements are checked for the new winner before commit and returned as 4th element."""
-    game_id, year, day, initiator_id = 1, 2024, 100, 2
+    game_id, year, day, initiator_id = 1, 2024, 100, 3
 
     mock_game_result = MagicMock()
     mock_game_result.winner_id = sample_players[0].id
@@ -883,7 +883,7 @@ def test_execute_reroll_awards_achievements_to_new_winner_before_commit(mock_db_
 
     mock_check_ach.assert_called_once_with(mock_db_session, game_id, sample_players[1].id, year, day)
     assert calls == ["achievements", "commit"]
-    assert len(result) == 4
+    assert len(result) == 5
     assert result[3] is achievements
 
 
@@ -924,6 +924,165 @@ def test_execute_reroll_does_not_resolve_duels(mock_db_session, sample_players):
         mock_selection_result.protected_player = None
         mock_select.return_value = mock_selection_result
 
-        execute_reroll(mock_db_session, 1, 2024, 100, 2, sample_players, date(2024, 4, 10))
+        execute_reroll(mock_db_session, 1, 2024, 100, 3, sample_players, date(2024, 4, 10))
 
     mock_resolve.assert_not_called()
+
+
+# --- Self-pidor in reroll (new winner == initiator) ---
+
+SELF_PIDOR_MULTIPLIER = _default_constants.self_pidor_multiplier
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("new_winner_id", "initiator_id", "multiplier", "expected"),
+    [
+        (2, 3, 2, (10, False)),
+        (2, 2, 2, (20, True)),
+        (2, 2, 3, (30, True)),
+    ],
+)
+def test_reroll_winner_reward(new_winner_id, initiator_id, multiplier, expected):
+    from bot.handlers.game.reroll_service import reroll_winner_reward
+
+    constants = GameConstants(coins_per_win=10, self_pidor_multiplier=multiplier)
+    assert reroll_winner_reward(constants, new_winner_id, initiator_id) == expected
+
+
+def _run_execute_reroll(mock_db_session, sample_players, old_winner, new_winner, initiator_id,
+                        coin_swap_enabled=False, swap_result=None, compute_side_effect=None):
+    mock_game_result = MagicMock()
+    mock_game_result.winner_id = old_winner.id
+    results = iter([mock_game_result, old_winner])
+
+    def exec_side_effect(stmt):
+        mock_result = MagicMock()
+        mock_result.first.return_value = next(results)
+        return mock_result
+
+    mock_db_session.exec.side_effect = exec_side_effect
+
+    with patch('bot.handlers.game.reroll_service.get_config_by_game_id') as mock_get_config, \
+         patch('bot.handlers.game.reroll_service.check_and_award_achievements', return_value=[]), \
+         patch('bot.handlers.game.reroll_service.spend_coins') as mock_spend, \
+         patch('bot.handlers.game.reroll_service.add_coins') as mock_add, \
+         patch('bot.handlers.game.reroll_service.compute_redistribution_swap',
+               return_value=swap_result, side_effect=compute_side_effect) as mock_compute, \
+         patch('bot.handlers.game.prediction_service.process_predictions_for_reroll', return_value=[]), \
+         patch('bot.handlers.game.selection_service.select_winner_with_effects') as mock_select:
+        mock_config = MagicMock()
+        mock_config.constants.reroll_enabled = True
+        mock_config.constants.reroll_price = REROLL_PRICE
+        mock_config.constants.coins_per_win = COINS_PER_WIN
+        mock_config.constants.self_pidor_multiplier = SELF_PIDOR_MULTIPLIER
+        mock_config.constants.coin_swap_enabled = coin_swap_enabled
+        mock_get_config.return_value = mock_config
+
+        mock_selection_result = MagicMock()
+        mock_selection_result.winner = new_winner
+        mock_selection_result.all_protected = False
+        mock_selection_result.had_immunity = False
+        mock_selection_result.protected_player = None
+        mock_select.return_value = mock_selection_result
+
+        result = execute_reroll(
+            mock_db_session, 1, 2024, 100, initiator_id, sample_players, date(2024, 4, 10)
+        )
+    return result, mock_add, mock_spend, mock_compute
+
+
+@pytest.mark.unit
+def test_execute_reroll_self_pidor_gets_multiplied_reward(mock_db_session, sample_players):
+    initiator = sample_players[1]
+    result, mock_add, _, mock_compute = _run_execute_reroll(
+        mock_db_session, sample_players, sample_players[0], initiator, initiator.id
+    )
+
+    mock_add.assert_called_once_with(
+        mock_db_session, 1, initiator.id, COINS_PER_WIN * SELF_PIDOR_MULTIPLIER, 2024,
+        "self_pidor_win_reroll", auto_commit=False
+    )
+    mock_compute.assert_not_called()
+    assert result[4] is None
+
+
+@pytest.mark.unit
+def test_execute_reroll_regular_winner_gets_base_reward(mock_db_session, sample_players):
+    result, mock_add, _, mock_compute = _run_execute_reroll(
+        mock_db_session, sample_players, sample_players[0], sample_players[1], sample_players[2].id,
+        coin_swap_enabled=True,
+    )
+
+    mock_add.assert_called_once_with(
+        mock_db_session, 1, sample_players[1].id, COINS_PER_WIN, 2024, "pidor_win_reroll", auto_commit=False
+    )
+    # coin swap only applies to self-pidor
+    mock_compute.assert_not_called()
+    assert result[4] is None
+
+
+@pytest.mark.unit
+def test_execute_reroll_old_winner_initiator_and_new_winner_same(mock_db_session, sample_players):
+    """Old winner rerolls and wins again: the general self-pidor rule applies."""
+    player = sample_players[0]
+    _, mock_add, mock_spend, _ = _run_execute_reroll(
+        mock_db_session, sample_players, player, player, player.id
+    )
+
+    mock_spend.assert_called_once_with(
+        mock_db_session, 1, player.id, REROLL_PRICE, 2024, "reroll", auto_commit=False
+    )
+    mock_add.assert_called_once_with(
+        mock_db_session, 1, player.id, COINS_PER_WIN * SELF_PIDOR_MULTIPLIER, 2024,
+        "self_pidor_win_reroll", auto_commit=False
+    )
+
+
+@pytest.mark.unit
+def test_execute_reroll_self_pidor_coin_swap(mock_db_session, sample_players):
+    import bot.handlers.game.reroll_service as reroll_service
+
+    initiator = sample_players[1]
+    rich = sample_players[2]
+    swap = (rich, 5, 100, 95)
+    seen = {}
+
+    def compute(db_session, game_id, year, winner, players, include_deposits=False):
+        # Patched mocks are live here: record what was charged/awarded before the swap
+        seen['spent'] = [c.args[5] for c in reroll_service.spend_coins.call_args_list]
+        seen['added'] = [c.args[5] for c in reroll_service.add_coins.call_args_list]
+        assert include_deposits is True
+        assert winner is initiator
+        return swap
+
+    result, mock_add, mock_spend, mock_compute = _run_execute_reroll(
+        mock_db_session, sample_players, sample_players[0], initiator, initiator.id,
+        coin_swap_enabled=True, compute_side_effect=compute,
+    )
+
+    mock_compute.assert_called_once()
+    # balances: after the reroll price, before any reroll reward
+    assert seen == {'spent': ["reroll"], 'added': []}
+    assert result[4] == swap
+
+    mock_add.assert_any_call(mock_db_session, 1, initiator.id, 95, 2024, "coin_swap_receive", auto_commit=False)
+    mock_spend.assert_any_call(mock_db_session, 1, rich.id, 95, 2024, "coin_swap_give", auto_commit=False)
+    mock_add.assert_any_call(
+        mock_db_session, 1, initiator.id, COINS_PER_WIN * SELF_PIDOR_MULTIPLIER, 2024,
+        "self_pidor_win_reroll", auto_commit=False
+    )
+
+
+@pytest.mark.unit
+def test_execute_reroll_self_pidor_no_swap_when_not_eligible(mock_db_session, sample_players):
+    initiator = sample_players[1]
+    result, mock_add, mock_spend, mock_compute = _run_execute_reroll(
+        mock_db_session, sample_players, sample_players[0], initiator, initiator.id,
+        coin_swap_enabled=True, swap_result=None,
+    )
+
+    mock_compute.assert_called_once()
+    assert result[4] is None
+    assert [c.args[5] for c in mock_add.call_args_list] == ["self_pidor_win_reroll"]
+    assert [c.args[5] for c in mock_spend.call_args_list] == ["reroll"]
