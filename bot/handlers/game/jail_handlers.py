@@ -5,6 +5,7 @@ from html import escape as html_escape
 
 from sqlmodel import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import TelegramError
 
 from bot.app.models import JAIL_REASON_CREDIT, KVItem
 from bot.handlers.game import jail_service
@@ -393,8 +394,13 @@ async def _show_admin_arrest(update: Update, context: ECallbackContext, constant
     text, keyboard = build_admin_arrest_view(
         players, selected, page, owner_id, constants.jail_admin_max_targets,
     )
+    # Сначала экран, потом черновик: «Посадить» берёт только тот выбор, который админ видит.
+    try:
+        await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+    except TelegramError as error:
+        if "not modified" not in str(error).lower():
+            raise
     _save_admin_draft(context, update.effective_chat.id, query.message.message_id, selected, page)
-    await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
 
 
 @ensure_game
@@ -470,10 +476,13 @@ async def handle_jail_admin_confirm_callback(update: Update, context: ECallbackC
         db, game_id, context.tg_user.id, state["ids"], current_datetime().date(),
     )
     if not success:
-        text = (
-            JAIL_ERROR_ADMIN_LIMIT.format(max=constants.jail_admin_max_targets)
-            if code == "admin_too_many" else JAIL_ERRORS[code]
-        )
+        if code == "admin_too_many":
+            text = JAIL_ERROR_ADMIN_LIMIT.format(max=constants.jail_admin_max_targets)
+        elif code == "admin_cooldown":
+            next_date = jail_service.get_admin_arrest_next_date(db, game_id, current_datetime().date())
+            text = JAIL_ERROR_ADMIN_COOLDOWN.format(date=f"{next_date:%d.%m}")
+        else:
+            text = JAIL_ERRORS[code]
         await query.answer(text, show_alert=True)
         return
     db.delete(_get_admin_draft(context, chat_id))

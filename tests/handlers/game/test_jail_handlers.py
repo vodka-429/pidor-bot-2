@@ -432,13 +432,13 @@ def _bot(status="administrator", error=None):
     return bot
 
 
-async def _admin_press(handler, jail, data, player, bot=None, message_id=1):
+async def _admin_press(handler, jail, data, player, bot=None, message_id=1, edit_error=None):
     query = MagicMock()
     query.data = data
     query.from_user.id = player.tg_id
     query.message.message_id = message_id
     query.answer = AsyncMock()
-    query.edit_message_text = AsyncMock()
+    query.edit_message_text = AsyncMock(side_effect=edit_error)
     update = SimpleNamespace(
         callback_query=query,
         effective_chat=SimpleNamespace(id=CHAT_ID, send_message=AsyncMock()),
@@ -603,4 +603,36 @@ async def test_admin_confirm_with_nothing_selected(jail):
     query, send = await _confirm(jail, admin)
 
     query.answer.assert_awaited_once_with(JAIL_ERRORS["admin_empty"], show_alert=True)
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admin_selection_follows_the_visible_screen(jail):
+    admin, one, two = jail.players
+    await _open(jail, admin)
+    await _toggle(jail, admin, one)
+
+    # Экран не перерисовался - отметка не засчитана
+    with pytest.raises(TelegramError):
+        await _toggle(jail, admin, two, edit_error=TelegramError("Flood control exceeded"))
+    # Экран уже такой же - отметка в силе, кнопка не зависает
+    query, _ = await _toggle(jail, admin, admin, edit_error=TelegramError("Message is not modified"))
+    query.answer.assert_awaited_once_with()
+
+    await _confirm(jail, admin)
+    sentences = jail.session.exec(select(JailSentence).order_by(JailSentence.id)).all()
+    assert [s.user_id for s in sentences] == [one.id, admin.id]
+
+
+@pytest.mark.asyncio
+async def test_admin_confirm_handles_late_cooldown(jail, mocker):
+    admin, one, _ = jail.players
+    await _open(jail, admin)
+    await _toggle(jail, admin, one)
+    mocker.patch.object(jail_handlers.jail_service, "jail_by_admin", return_value=(False, "admin_cooldown", []))
+    mocker.patch.object(
+        jail_handlers.jail_service, "get_admin_arrest_next_date", side_effect=[None, date(2026, 6, 22)],
+    )
+    query, send = await _confirm(jail, admin)
+    assert "22.06" in query.answer.call_args.args[0]
     send.assert_not_awaited()
