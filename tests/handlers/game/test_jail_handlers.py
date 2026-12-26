@@ -28,6 +28,8 @@ from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.shop_helpers import parse_shop_callback_data
 from bot.handlers.game.text_static import (
     JAIL_BLOCKED,
+    JAIL_ERROR_ADMIN_COOLDOWN,
+    JAIL_ERROR_ADMIN_LIMIT,
     JAIL_ERRORS,
     JAIL_TITLE_BLOCKED,
     SHOP_ERROR_NOT_YOUR_SHOP,
@@ -116,7 +118,7 @@ async def test_officer_screen_has_jail_button_only_for_officer(jail):
         jail_handlers.handle_shop_jail_callback, jail, jail_handlers.jail_callback(other.tg_id), other,
     )
     markup = query.edit_message_text.call_args.kwargs["reply_markup"]
-    assert _callbacks(markup) == [f"shop_back_{other.tg_id}"]
+    assert _callbacks(markup) == [f"jail_adm_{other.tg_id}", f"shop_back_{other.tg_id}"]
 
 
 @pytest.mark.asyncio
@@ -420,3 +422,185 @@ async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
 
     send.assert_awaited_once()
     jail.sync.assert_awaited_once()
+
+
+# ─── Админский арест ─────────────────────────────────────────────────────────
+
+def _bot(status="administrator", error=None):
+    bot = MagicMock()
+    bot.get_chat_member = AsyncMock(return_value=SimpleNamespace(status=status), side_effect=error)
+    return bot
+
+
+async def _admin_press(handler, jail, data, player, bot=None, message_id=1):
+    query = MagicMock()
+    query.data = data
+    query.from_user.id = player.tg_id
+    query.message.message_id = message_id
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    update = SimpleNamespace(
+        callback_query=query,
+        effective_chat=SimpleNamespace(id=CHAT_ID, send_message=AsyncMock()),
+    )
+    context = SimpleNamespace(
+        db_session=jail.session, game=jail.game, tg_user=player, bot=bot or _bot(),
+    )
+    await handler.__wrapped__(update, context)
+    return query, update.effective_chat.send_message
+
+
+def _add_players(jail, count):
+    added = []
+    for index in range(count):
+        player = TGUser(tg_id=6500 + index, username=f"q{index:02}", first_name=f"Q{index}")
+        jail.session.add(player)
+        jail.session.commit()
+        jail.session.refresh(player)
+        jail.session.add(GamePlayer(game_id=jail.game.id, user_id=player.id, is_active=True))
+        added.append(player)
+    jail.session.commit()
+    return added
+
+
+async def _toggle(jail, admin, target, **kwargs):
+    return await _admin_press(
+        jail_handlers.handle_jail_admin_toggle_callback, jail,
+        jail_handlers.jail_admin_toggle_callback(target.id, admin.tg_id), admin, **kwargs,
+    )
+
+
+async def _open(jail, admin):
+    return await _admin_press(
+        jail_handlers.handle_jail_admin_callback, jail,
+        jail_handlers.jail_admin_callback(admin.tg_id), admin,
+    )
+
+
+async def _confirm(jail, admin, **kwargs):
+    return await _admin_press(
+        jail_handlers.handle_jail_admin_confirm_callback, jail,
+        jail_handlers.jail_admin_confirm_callback(admin.tg_id), admin, **kwargs,
+    )
+
+
+def test_admin_callback_data_fits_and_matches_patterns():
+    big = 10 ** 12
+    for pattern, data in (
+        (r"^jail_adm_\d+$", jail_handlers.jail_admin_callback(big)),
+        (r"^jail_adm_t_\d+_\d+$", jail_handlers.jail_admin_toggle_callback(2 ** 31, big)),
+        (r"^jail_adm_p_\d+_\d+$", jail_handlers.jail_admin_page_callback(9, big)),
+        (r"^jail_adm_ok_\d+$", jail_handlers.jail_admin_confirm_callback(big)),
+    ):
+        assert re.match(pattern, data) and len(data.encode()) <= 64
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler_name, data", [
+    ("handle_jail_admin_callback", "jail_adm_{owner}"),
+    ("handle_jail_admin_toggle_callback", "jail_adm_t_{target}_{owner}"),
+    ("handle_jail_admin_page_callback", "jail_adm_p_0_{owner}"),
+    ("handle_jail_admin_confirm_callback", "jail_adm_ok_{owner}"),
+])
+@pytest.mark.parametrize("bot_kwargs", [{"status": "member"}, {"error": TelegramError("boom")}])
+async def test_admin_rights_are_checked_on_every_step(jail, handler_name, data, bot_kwargs):
+    admin = jail.players[0]
+    await _open(jail, admin)
+    await _toggle(jail, admin, jail.players[1])
+
+    query, send = await _admin_press(
+        getattr(jail_handlers, handler_name), jail,
+        data.format(owner=admin.tg_id, target=jail.players[2].id), admin, bot=_bot(**bot_kwargs),
+    )
+
+    query.answer.assert_awaited_once_with(JAIL_ERRORS["admin_only"], show_alert=True)
+    query.edit_message_text.assert_not_awaited()
+    send.assert_not_awaited()
+    assert jail.session.exec(select(JailSentence)).all() == []
+
+
+@pytest.mark.asyncio
+async def test_admin_screen_is_personal_and_needs_registration(jail):
+    admin, other = jail.players[:2]
+    foreign, _ = await _admin_press(
+        jail_handlers.handle_jail_admin_callback, jail,
+        jail_handlers.jail_admin_callback(admin.tg_id), other,
+    )
+    foreign.answer.assert_awaited_once_with(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
+
+    stranger = TGUser(tg_id=9999, username="s", first_name="S")
+    jail.session.add(stranger)
+    jail.session.commit()
+    query, _ = await _open(jail, stranger)
+    query.answer.assert_awaited_once_with(JAIL_ERRORS["not_registered"], show_alert=True)
+
+
+@pytest.mark.asyncio
+async def test_admin_arrest_flow(jail):
+    admin, one, two = jail.players
+    admin.username = None
+    admin.first_name = "<Boss>"
+    await _open(jail, admin)
+    await _toggle(jail, admin, one)
+    await _toggle(jail, admin, admin)
+    await _toggle(jail, admin, two)
+    query, _ = await _toggle(jail, admin, two)  # снять отметку
+    markup = query.edit_message_text.call_args.kwargs["reply_markup"]
+    assert [b.text for row in markup.inline_keyboard for b in row if b.text.startswith("✅")] == [
+        "✅ <Boss>", "✅ p1",
+    ]
+
+    query, send = await _confirm(jail, admin)
+
+    sentences = jail.session.exec(select(JailSentence).order_by(JailSentence.id)).all()
+    assert [s.user_id for s in sentences] == [one.id, admin.id]
+    send.assert_awaited_once()
+    text = send.call_args.args[0]
+    assert "По личному распоряжению &lt;Boss&gt; садятся: p1, &lt;Boss&gt;." in text
+    assert _callbacks(send.call_args.kwargs["reply_markup"]) == [
+        jail_handlers.jail_bail_callback(s.id) for s in sentences
+    ]
+    assert [c.kwargs["user_id"] for c in jail.sync.await_args_list] == [one.id, admin.id]
+
+    again, send = await _confirm(jail, admin)
+    again.answer.assert_awaited_once_with(
+        JAIL_ERROR_ADMIN_COOLDOWN.format(date="24.06"), show_alert=True,
+    )
+    send.assert_not_awaited()
+    assert len(jail.session.exec(select(JailSentence)).all()) == 2
+
+
+@pytest.mark.asyncio
+async def test_admin_selection_limit_pages_and_stale_screen(jail):
+    admin = jail.players[0]
+    extra = _add_players(jail, 45)
+    query, _ = await _open(jail, admin)
+    markup = query.edit_message_text.call_args.kwargs["reply_markup"]
+    assert jail_handlers.jail_admin_page_callback(1, admin.tg_id) in _callbacks(markup)
+
+    for player in extra[:5]:
+        await _toggle(jail, admin, player)
+    query, _ = await _toggle(jail, admin, extra[5])
+    query.answer.assert_awaited_once_with(JAIL_ERROR_ADMIN_LIMIT.format(max=5), show_alert=True)
+
+    query, _ = await _admin_press(
+        jail_handlers.handle_jail_admin_page_callback, jail,
+        jail_handlers.jail_admin_page_callback(1, admin.tg_id), admin,
+    )
+    assert "Выбрано: 5 из 5" in query.edit_message_text.call_args.args[0]
+
+    stale, send = await _confirm(jail, admin, message_id=2)
+    stale.answer.assert_awaited_once_with(JAIL_ERRORS["admin_stale"], show_alert=True)
+    send.assert_not_awaited()
+    assert jail.session.exec(select(JailSentence)).all() == []
+
+
+@pytest.mark.asyncio
+async def test_admin_confirm_with_nothing_selected(jail):
+    admin = jail.players[0]
+    await _open(jail, admin)
+
+    query, send = await _confirm(jail, admin)
+
+    query.answer.assert_awaited_once_with(JAIL_ERRORS["admin_empty"], show_alert=True)
+    send.assert_not_awaited()

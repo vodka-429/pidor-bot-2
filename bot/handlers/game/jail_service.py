@@ -5,6 +5,9 @@
 зачинщика назначенной дуэли или должника с просрочкой. Зек до конца ближайшего розыгрыша
 без магазина, казино и розыгрыша. За посаженного по дуэли другой игрок может внести залог.
 
+Админ чата может посадить до нескольких игроков разом (админский арест), не чаще раза за
+jail_admin_cooldown_days; лимит участкового это не расходует.
+
 Флаг jail_enabled: выключенный сразу освобождает всех (проверка при действии).
 Все изменения - под блокировкой строки Game. Даты - по МСК, время - UTC naive.
 """
@@ -20,6 +23,7 @@ from sqlmodel import select
 
 from bot.app.models import (
     CREDIT_STATUS_OPEN,
+    JAIL_REASON_ADMIN,
     JAIL_REASON_CREDIT,
     JAIL_REASON_DUEL,
     CoinCredit,
@@ -281,9 +285,21 @@ def get_jail_candidates(
 
 
 def get_today_sentence(db_session, game_id: int, today: date) -> Optional[JailSentence]:
+    """Сегодняшняя посадка участковым (админский арест в суточный лимит не входит)."""
     return db_session.exec(
-        select(JailSentence).where(JailSentence.game_id == game_id, JailSentence.jailed_on == today)
+        select(JailSentence).where(
+            JailSentence.game_id == game_id,
+            JailSentence.jailed_on == today,
+            JailSentence.reason != JAIL_REASON_ADMIN,
+        )
     ).first()
+
+
+def _release_expired(db_session, game_id: int, now_utc: datetime) -> None:
+    for stale in _open_sentences(db_session, game_id):
+        if stale.expires_at <= now_utc:
+            _release(db_session, stale, "expired", now_utc)
+    db_session.flush()  # до вставки: уникальный индекс на действующий срок
 
 
 def jail_player(
@@ -324,10 +340,7 @@ def jail_player(
     if candidate is None:
         return False, "no_reason", None
 
-    for stale in _open_sentences(db_session, game_id):
-        if stale.expires_at <= now_utc:
-            _release(db_session, stale, "expired", now_utc)
-    db_session.flush()  # до вставки: уникальный индекс на действующий срок
+    _release_expired(db_session, game_id, now_utc)
     sentence = JailSentence(
         game_id=game_id,
         user_id=target_id,
@@ -346,6 +359,98 @@ def jail_player(
         "Jailed: game=%s user=%s officer=%s reason=%s", game_id, target_id, officer_id, reason,
     )
     return True, "success", sentence
+
+
+# ─── Админский арест ─────────────────────────────────────────────────────────
+
+def is_registered(db_session, game_id: int, user_id: int) -> bool:
+    return _is_active_player(db_session, game_id, user_id)
+
+
+def get_admin_arrest_next_date(db_session, game_id: int, today: date) -> Optional[date]:
+    """С какой даты доступен следующий админский арест (None - уже доступен)."""
+    cooldown = timedelta(days=_constants(db_session, game_id).jail_admin_cooldown_days)
+    last = db_session.exec(
+        select(JailSentence.jailed_on).where(
+            JailSentence.game_id == game_id,
+            JailSentence.reason == JAIL_REASON_ADMIN,
+            JailSentence.jailed_on > today - cooldown,
+        ).order_by(JailSentence.jailed_on.desc())
+    ).first()
+    return None if last is None else last + cooldown
+
+
+def get_admin_targets(
+    db_session, game_id: int, now_utc: Optional[datetime] = None
+) -> List[TGUser]:
+    """Кого можно посадить админским арестом: активные и не сидящие, по алфавиту."""
+    jailed = {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
+    players = db_session.exec(
+        select(TGUser)
+        .join(GamePlayer, GamePlayer.user_id == TGUser.id)
+        .where(GamePlayer.game_id == game_id, GamePlayer.is_active == True)  # noqa: E712
+    ).all()
+    return sorted(
+        (player for player in players if player.id not in jailed),
+        key=lambda player: (player.full_username().lower(), player.id),
+    )
+
+
+def jail_by_admin(
+    db_session,
+    game_id: int,
+    admin_id: int,
+    target_ids: List[int],
+    today: date,
+    now_utc: Optional[datetime] = None,
+) -> Tuple[bool, str, List[JailSentence]]:
+    """
+    Посадить пачку игроков по распоряжению админа чата. Права в Telegram проверяет вызывающий.
+
+    Уже сидящие и вышедшие из игры пропускаются. Одна блокировка Game и один commit.
+
+    Returns:
+        (success, code, sentences). Коды: feature_disabled, not_registered, admin_cooldown,
+        admin_empty, admin_too_many, admin_nobody.
+    """
+    c = _constants(db_session, game_id)
+    if not c.jail_enabled:
+        return False, "feature_disabled", []
+    now_utc = now_utc or datetime.utcnow()
+    _lock_game(db_session, game_id)
+    if not _is_active_player(db_session, game_id, admin_id):
+        return False, "not_registered", []
+    if get_admin_arrest_next_date(db_session, game_id, today) is not None:
+        return False, "admin_cooldown", []
+    target_ids = list(dict.fromkeys(target_ids))
+    if not target_ids:
+        return False, "admin_empty", []
+    if len(target_ids) > c.jail_admin_max_targets:
+        return False, "admin_too_many", []
+    eligible = {player.id for player in get_admin_targets(db_session, game_id, now_utc)}
+    target_ids = [user_id for user_id in target_ids if user_id in eligible]
+    if not target_ids:
+        return False, "admin_nobody", []
+
+    _release_expired(db_session, game_id, now_utc)
+    sentences = [
+        JailSentence(
+            game_id=game_id,
+            user_id=user_id,
+            officer_id=admin_id,
+            reason=JAIL_REASON_ADMIN,
+            jailed_on=today,
+            created_at=now_utc,
+            expires_at=now_utc + timedelta(hours=c.jail_max_hours),
+        )
+        for user_id in target_ids
+    ]
+    db_session.add_all(sentences)
+    db_session.commit()
+    for sentence in sentences:
+        db_session.refresh(sentence)
+    logger.info("Admin arrest: game=%s admin=%s users=%s", game_id, admin_id, target_ids)
+    return True, "success", sentences
 
 
 def pay_bail(

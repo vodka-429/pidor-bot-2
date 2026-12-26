@@ -589,18 +589,19 @@ STATUS_TAGS = (STATUS_TAG_JAILED, STATUS_TAG_DEBTOR, STATUS_TAG_OFFICER)
 
 JAIL_REASON_DUEL = "duel"
 JAIL_REASON_CREDIT = "credit"
+JAIL_REASON_ADMIN = "admin"
 
 
 class JailSentence(SQLModel, table=True):
     """
-    Посадка участковым. Активна, пока released_at пуст и не прошёл expires_at.
+    Посадка участковым или админом чата. Активна, пока released_at пуст и не прошёл expires_at.
     Время - UTC naive, jailed_on - дата по МСК.
     """
     id: Optional[int] = Field(default=None, primary_key=True)
     game_id: int = Field(foreign_key="game.id", nullable=False)
     user_id: int = Field(foreign_key="tguser.id", nullable=False)
     officer_id: int = Field(foreign_key="tguser.id", nullable=False)
-    reason: str = Field(nullable=False)  # duel | credit
+    reason: str = Field(nullable=False)  # duel | credit | admin
     duel_id: Optional[int] = Field(default=None, foreign_key="coinduel.id")
     credit_id: Optional[int] = Field(default=None, foreign_key="coincredit.id")
     jailed_on: date = Field(nullable=False)
@@ -614,7 +615,12 @@ class JailSentence(SQLModel, table=True):
     bail_amount: int = Field(default=0, nullable=False)
 
     __table_args__ = (
-        UniqueConstraint('game_id', 'jailed_on', name='unique_jail_sentence_day'),
+        # Одна посадка участковым в день; админский арест сажает пачкой и в лимит не входит
+        Index(
+            'unique_jail_sentence_day', 'game_id', 'jailed_on', unique=True,
+            postgresql_where=text("reason != 'admin'"),
+            sqlite_where=text("reason != 'admin'"),
+        ),
         UniqueConstraint('duel_id', name='unique_jail_sentence_duel'),
         Index(
             'unique_active_jail_sentence', 'game_id', 'user_id', unique=True,
