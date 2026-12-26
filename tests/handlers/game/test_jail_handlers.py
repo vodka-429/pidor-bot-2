@@ -436,6 +436,7 @@ async def _admin_press(handler, jail, data, player, bot=None, message_id=1, edit
     query = MagicMock()
     query.data = data
     query.from_user.id = player.tg_id
+    query.from_user.username = player.username
     query.message.message_id = message_id
     query.answer = AsyncMock()
     query.edit_message_text = AsyncMock(side_effect=edit_error)
@@ -636,3 +637,48 @@ async def test_admin_confirm_handles_late_cooldown(jail, mocker):
     query, send = await _confirm(jail, admin)
     assert "22.06" in query.answer.call_args.args[0]
     send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admin_usernames_replace_admin_rights(jail):
+    listed, one, other = jail.players
+    jail.config.constants.jail_admin_usernames = ["@P0"]
+    member = _bot(status="member")
+
+    screens = {}
+    for player in (listed, other):
+        query, _ = await _admin_press(
+            jail_handlers.handle_shop_jail_callback, jail, jail_handlers.jail_callback(player.tg_id), player,
+        )
+        screens[player.id] = _callbacks(query.edit_message_text.call_args.kwargs["reply_markup"])
+    assert jail_handlers.jail_admin_callback(listed.tg_id) in screens[listed.id]
+    assert jail_handlers.jail_admin_callback(other.tg_id) not in screens[other.id]
+
+    await _admin_press(
+        jail_handlers.handle_jail_admin_callback, jail,
+        jail_handlers.jail_admin_callback(listed.tg_id), listed, bot=member,
+    )
+    await _toggle(jail, listed, one, bot=member)
+    await _confirm(jail, listed, bot=member)
+    assert jail.session.exec(select(JailSentence)).one().user_id == one.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("username", ["p2", None])
+@pytest.mark.parametrize("handler_name, data", [
+    ("handle_jail_admin_callback", "jail_adm_{owner}"),
+    ("handle_jail_admin_toggle_callback", "jail_adm_t_{target}_{owner}"),
+    ("handle_jail_admin_page_callback", "jail_adm_p_0_{owner}"),
+    ("handle_jail_admin_confirm_callback", "jail_adm_ok_{owner}"),
+])
+async def test_chat_admin_outside_the_list_is_rejected(jail, handler_name, data, username):
+    other = jail.players[2]
+    other.username = username
+    jail.config.constants.jail_admin_usernames = ["p0"]
+    query, send = await _admin_press(
+        getattr(jail_handlers, handler_name), jail,
+        data.format(owner=other.tg_id, target=jail.players[1].id), other, bot=_bot(status="creator"),
+    )
+    query.answer.assert_awaited_once_with(JAIL_ERRORS["admin_not_listed"], show_alert=True)
+    send.assert_not_awaited()
+    assert jail.session.exec(select(JailSentence)).all() == []

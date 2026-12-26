@@ -105,6 +105,8 @@ class GameConstants:
                 (по умолчанию: 5)
             jail_admin_cooldown_days: Один админский арест на чат за столько дней
                 (по умолчанию: 7)
+            jail_admin_usernames: Telegram-username (без @), которым доступен админский арест.
+                Остальные кнопку не видят. Пустой список - любой админ чата (по умолчанию: [])
 
         Рулетка (казино, бета):
             roulette_enabled: Включена ли рулетка (команда /roulette, кнопка «Открыть казино»).
@@ -208,6 +210,7 @@ class GameConstants:
     jail_max_hours: int = 72
     jail_admin_max_targets: int = 5
     jail_admin_cooldown_days: int = 7
+    jail_admin_usernames: List[str] = field(default_factory=list)
 
     # Рулетка
     roulette_tables_per_day: int = 1
@@ -502,6 +505,7 @@ def get_config(chat_id: int) -> ChatConfig:
         'jail_max_hours': global_config.defaults.jail_max_hours,
         'jail_admin_max_targets': global_config.defaults.jail_admin_max_targets,
         'jail_admin_cooldown_days': global_config.defaults.jail_admin_cooldown_days,
+        'jail_admin_usernames': global_config.defaults.jail_admin_usernames,
     }
 
     # Применяем переопределения для конкретного чата
@@ -516,6 +520,7 @@ def get_config(chat_id: int) -> ChatConfig:
     constants_dict['roulette_chips'] = list(constants_dict['roulette_chips'])
     constants_dict['credit_amounts'] = list(constants_dict['credit_amounts'])
     constants_dict['credit_terms'] = list(constants_dict['credit_terms'])
+    constants_dict['jail_admin_usernames'] = list(constants_dict['jail_admin_usernames'])
 
     # Создаём объект GameConstants с применёнными переопределениями
     constants = GameConstants(**constants_dict)

@@ -98,10 +98,17 @@ def _back_button(owner_id: int) -> InlineKeyboardButton:
     return InlineKeyboardButton("⬅️ Назад в магазин", callback_data=f"shop_back_{owner_id}")
 
 
-def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, today):
+def _is_listed(constants, username) -> bool:
+    """Есть ли username в списке тех, кому доступен админский арест (регистр и @ не важны)."""
+    allowed = {name.lstrip("@").lower() for name in constants.jail_admin_usernames}
+    return bool(username) and username.lower() in allowed
+
+
+def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, today, username=None):
     """
     Экран участка: (текст HTML, клавиатура). Кнопки посадки видит только участковый.
-    Кнопка админского ареста видна всем, права проверяются при нажатии.
+    Кнопку админского ареста видят те, кто в jail_admin_usernames, а при пустом списке - все;
+    права проверяются при нажатии.
     """
     def _name(uid: int) -> str:
         return jail_service.get_user_name(db, uid)
@@ -145,7 +152,8 @@ def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, to
                     ),
                     callback_data=jail_put_callback(candidate.user_id, candidate.reason, owner_id),
                 )])
-    rows.append([InlineKeyboardButton(JAIL_ADMIN_BUTTON, callback_data=jail_admin_callback(owner_id))])
+    if not constants.jail_admin_usernames or _is_listed(constants, username):
+        rows.append([InlineKeyboardButton(JAIL_ADMIN_BUTTON, callback_data=jail_admin_callback(owner_id))])
     rows.append([_back_button(owner_id)])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
@@ -200,7 +208,7 @@ async def handle_shop_jail_callback(update: Update, context: ECallbackContext):
         return
     text, keyboard = build_jail_view(
         context.db_session, context.game.id, context.tg_user.id, owner_id, constants,
-        current_datetime().date(),
+        current_datetime().date(), username=query.from_user.username,
     )
     await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
     await query.answer()
@@ -311,7 +319,12 @@ async def _check_admin_arrest(update: Update, context: ECallbackContext, owner_i
     if not constants.jail_enabled:
         await query.answer(JAIL_ERROR_DISABLED, show_alert=True)
         return None
-    if not await _is_chat_admin(context.bot, update.effective_chat.id, query.from_user.id):
+    if constants.jail_admin_usernames:
+        # username берём из самого нажатия, а не из БД: он может быть устаревшим
+        if not _is_listed(constants, query.from_user.username):
+            await query.answer(JAIL_ERRORS["admin_not_listed"], show_alert=True)
+            return None
+    elif not await _is_chat_admin(context.bot, update.effective_chat.id, query.from_user.id):
         await query.answer(JAIL_ERRORS["admin_only"], show_alert=True)
         return None
     db, game_id = context.db_session, context.game.id
