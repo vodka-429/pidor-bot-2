@@ -32,6 +32,7 @@ gameConfig:
     custom_phrase_enabled: true
     changelog_enabled: true
     duel_enabled: true
+    roulette_enabled: true
     police_weight_normal: 40
     police_weight_caught: 20
     police_weight_ignored: 20
@@ -45,7 +46,6 @@ gameConfig:
       duel_same_day: true
       double_chance_price_step: 4
       deposit_enabled: true
-      roulette_enabled: true
       roulette_same_day: true
     "-1001392307997":
       random_start_enabled: true
@@ -53,7 +53,6 @@ gameConfig:
       telegram_title_enabled: true
       double_chance_price_step: 4
       deposit_enabled: true
-      roulette_enabled: true
     "-1002189152002":
       reroll_enabled: false
     "-1003671793100":
