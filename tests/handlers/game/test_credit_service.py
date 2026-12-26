@@ -647,7 +647,7 @@ async def test_settle_failure_does_not_break_the_draw(
         "bot.handlers.game.credit_service.settle_credits", side_effect=RuntimeError("boom"),
     )
     sync = mocker.patch(
-        "bot.handlers.game.telegram_title_service.sync_debtor_tags", new_callable=AsyncMock,
+        "bot.handlers.game.telegram_title_service.sync_status_tags", new_callable=AsyncMock,
     )
     send_result = mocker.patch(
         "bot.handlers.game.commands.send_result_with_reroll_button", new_callable=AsyncMock,

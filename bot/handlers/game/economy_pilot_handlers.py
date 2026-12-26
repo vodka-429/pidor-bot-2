@@ -6,7 +6,7 @@ from html import escape as html_escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 
-from bot.app.models import KVItem
+from bot.app.models import STATUS_TAG_DEBTOR, KVItem
 from bot.handlers.game.commands import (
     current_datetime,
     ensure_game,
@@ -36,6 +36,8 @@ from bot.handlers.game.telegram_title_service import (
 from bot.handlers.game.text_static import (
     CREDIT_BLOCK_OPEN,
     CREDIT_BLOCK_OVERDUE,
+    JAIL_BLOCKED,
+    JAIL_TITLE_BLOCKED,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
 from bot.utils import ECallbackContext, format_number
@@ -241,6 +243,7 @@ async def handle_shop_rain_confirm_callback(update: Update, context: ECallbackCo
             "buyer_daily_limit": "❌ Вы уже запускали койновый дождь сегодня.",
             "chat_daily_limit": "❌ Сегодня в этом чате уже было три койновых дождя.",
             "credit_open": CREDIT_BLOCK_OPEN,
+            "jailed": JAIL_BLOCKED,
             "insufficient_funds": (
                 f"❌ Недостаточно койнов. Нужно {config.constants.coin_rain_price} 🪙."
             ),
@@ -372,6 +375,7 @@ async def handle_shop_phrase_confirm_callback(update: Update, context: ECallback
         message = {
             "insufficient_funds": "❌ Недостаточно койнов",
             "credit_overdue": CREDIT_BLOCK_OVERDUE,
+            "jailed": JAIL_BLOCKED,
         }.get(reason, "❌ Не удалось сохранить фразу")
         await query.answer(message, show_alert=True)
         return
@@ -479,12 +483,16 @@ def _manual_title_required(member) -> bool:
     return manual_title_required(member)
 
 
-async def _reject_overdue_title(query, context) -> bool:
-    """Пока висит плашка должника, титул не меняется и не удаляется."""
-    from bot.handlers.game.credit_service import get_credit_block
-    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) != "overdue":
+async def _reject_status_title(query, context) -> bool:
+    """Пока положена статусная плашка, титул не меняется и не удаляется."""
+    from bot.handlers.game import jail_service
+    from bot.handlers.game.telegram_title_service import get_wanted_tag
+
+    wanted = get_wanted_tag(context.db_session, context.game.id, context.tg_user.id)
+    if wanted is None:
         return False
-    await query.answer(CREDIT_BLOCK_OVERDUE, show_alert=True)
+    text = CREDIT_BLOCK_OVERDUE if wanted == STATUS_TAG_DEBTOR else JAIL_TITLE_BLOCKED
+    await query.answer(text, show_alert=True)
     return True
 
 
@@ -525,7 +533,7 @@ async def handle_shop_title_confirm_callback(update: Update, context: ECallbackC
         await query.answer("❌ Черновик устарел, начните заново", show_alert=True)
         return
     title = payload["title"]
-    if await _reject_overdue_title(query, context):
+    if await _reject_status_title(query, context):
         return
     config = get_config(update.effective_chat.id)
     if not can_afford(
@@ -592,7 +600,7 @@ async def handle_shop_title_verify_callback(update: Update, context: ECallbackCo
         await query.answer("❌ Проверка устарела, начните заново", show_alert=True)
         return
     desired = payload.get("title", "")
-    if await _reject_overdue_title(query, context):
+    if await _reject_status_title(query, context):
         return
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, context.tg_user.tg_id)
@@ -628,6 +636,7 @@ async def handle_shop_title_verify_callback(update: Update, context: ECallbackCo
             message = {
                 "insufficient_funds": "❌ Недостаточно койнов",
                 "credit_overdue": CREDIT_BLOCK_OVERDUE,
+                "jailed": JAIL_BLOCKED,
             }.get(reason, "❌ Не удалось сохранить покупку")
             await query.answer(message, show_alert=True)
             return
@@ -647,7 +656,7 @@ async def handle_shop_title_clear_callback(update: Update, context: ECallbackCon
     owner_id = _owner_id(query.data)
     if await _reject_foreign_shop(query, owner_id):
         return
-    if await _reject_overdue_title(query, context):
+    if await _reject_status_title(query, context):
         return
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, context.tg_user.tg_id)
@@ -781,6 +790,7 @@ async def handle_shop_text_input(update: Update, context: ECallbackContext):
                 "multiline": "❌ Титул должен помещаться в одну строку.",
                 "too_long": f"❌ Максимум {TELEGRAM_TITLE_MAX_LENGTH} символов.",
                 "emoji": "❌ Telegram не разрешает emoji в титуле.",
+                "reserved": "❌ Это статусная плашка бота, купить её нельзя.",
             }
             await _repeat_title_prompt(
                 update,

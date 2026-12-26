@@ -13,6 +13,12 @@ class GamePlayer(SQLModel, table=True):
     custom_victory_name_position: Optional[str] = Field(default=None)
     telegram_title: Optional[str] = Field(default=None)
     roulette_chip: Optional[int] = Field(default=None)  # Выбранная фишка рулетки
+    # Статусная плашка бота (зек > должник > участковый): повешена и ещё не снята
+    status_tag: Optional[str] = Field(default=None)
+    status_tag_visible: bool = Field(  # Плашка status_tag сейчас видна в чате
+        default=False, nullable=False, sa_column_kwargs={"server_default": text("false")},
+    )
+    status_tag_previous: Optional[str] = Field(default=None)  # Непокупной тег до плашки
 
     # user: 'TGUser' = Relationship(back_populates="games")
     # game: 'Game' = Relationship(back_populates="players")
@@ -451,9 +457,10 @@ class CoinCredit(SQLModel, table=True):
     overdue_since: Optional[date] = Field(default=None)
     frozen_on: Optional[date] = Field(default=None)      # Игрок вышел из игры: срок заморожен
     grace_used: bool = Field(default=False, nullable=False)  # Отсрочка из-за запертых койнов
-    tag_applied: bool = Field(default=False, nullable=False)  # Тег повешен и ещё не снят ботом
-    tag_visible: bool = Field(default=False, nullable=False)  # Тег "должник" сейчас виден в чате
-    previous_tag: Optional[str] = Field(default=None)    # Непокупной тег до плашки
+    # Устарели: состояние плашки живёт в GamePlayer.status_tag*. Оставлены для отката.
+    tag_applied: bool = Field(default=False, nullable=False)
+    tag_visible: bool = Field(default=False, nullable=False)
+    previous_tag: Optional[str] = Field(default=None)
     status: str = Field(default="open", nullable=False)  # open | repaid
     created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
     closed_at: Optional[datetime] = Field(default=None)
@@ -570,4 +577,68 @@ class PoliceCall(SQLModel, table=True):
 
     __table_args__ = (
         UniqueConstraint('game_id', 'year', 'day', name='unique_police_call_day'),
+    )
+
+
+STATUS_TAG_JAILED = "зек"
+STATUS_TAG_DEBTOR = "должник"
+STATUS_TAG_OFFICER = "участковый"
+# До 16 символов, без emoji (ограничение Telegram). Порядок - приоритет плашек.
+STATUS_TAGS = (STATUS_TAG_JAILED, STATUS_TAG_DEBTOR, STATUS_TAG_OFFICER)
+
+
+JAIL_REASON_DUEL = "duel"
+JAIL_REASON_CREDIT = "credit"
+
+
+class JailSentence(SQLModel, table=True):
+    """
+    Посадка участковым. Активна, пока released_at пуст и не прошёл expires_at.
+    Время - UTC naive, jailed_on - дата по МСК.
+    """
+    id: Optional[int] = Field(default=None, primary_key=True)
+    game_id: int = Field(foreign_key="game.id", nullable=False)
+    user_id: int = Field(foreign_key="tguser.id", nullable=False)
+    officer_id: int = Field(foreign_key="tguser.id", nullable=False)
+    reason: str = Field(nullable=False)  # duel | credit
+    duel_id: Optional[int] = Field(default=None, foreign_key="coinduel.id")
+    credit_id: Optional[int] = Field(default=None, foreign_key="coincredit.id")
+    jailed_on: date = Field(nullable=False)
+    created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+    expires_at: datetime = Field(nullable=False)
+    released_at: Optional[datetime] = Field(default=None)
+    release_reason: Optional[str] = Field(default=None)  # served | bail | repaid | expired
+    skipped_year: Optional[int] = Field(default=None)  # Розыгрыш, пропущенный из-за посадки
+    skipped_day: Optional[int] = Field(default=None)
+    bail_payer_id: Optional[int] = Field(default=None, foreign_key="tguser.id")
+    bail_amount: int = Field(default=0, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint('game_id', 'jailed_on', name='unique_jail_sentence_day'),
+        UniqueConstraint('duel_id', name='unique_jail_sentence_duel'),
+        Index(
+            'unique_active_jail_sentence', 'game_id', 'user_id', unique=True,
+            postgresql_where=text("released_at IS NULL"),
+            sqlite_where=text("released_at IS NULL"),
+        ),
+    )
+
+
+class OfficerTerm(SQLModel, table=True):
+    """Срок участкового. Действующий - без ended_at (не больше одного на чат)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    game_id: int = Field(foreign_key="game.id", nullable=False)
+    user_id: int = Field(foreign_key="tguser.id", nullable=False)
+    week_start: date = Field(nullable=False)  # Понедельник ISO-недели назначения (МСК)
+    score: int = Field(nullable=False)        # Очки активности при назначении
+    started_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+    ended_at: Optional[datetime] = Field(default=None)
+    end_reason: Optional[str] = Field(default=None)  # week | removed
+
+    __table_args__ = (
+        Index(
+            'unique_open_officer_term', 'game_id', unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+            sqlite_where=text("ended_at IS NULL"),
+        ),
     )

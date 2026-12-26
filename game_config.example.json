@@ -75,7 +75,11 @@
     "credit_terms": [7, 14],
     "credit_bank_max_percent": 30,
     "credit_penalty_percent": 10,
-    "credit_extension_days": 7
+    "credit_extension_days": 7,
+    "jail_enabled": false,
+    "jail_bail_price": 10,
+    "jail_debtor_cooldown_days": 7,
+    "jail_max_hours": 72
   },
   "chat_overrides": {
     "-1001234567890": {

@@ -71,6 +71,11 @@ from bot.handlers.game.duel_handlers import (
     handle_shop_police_callback,
     handle_shop_police_confirm_callback,
 )
+from bot.handlers.game.jail_handlers import (
+    handle_jail_bail_callback,
+    handle_jail_put_callback,
+    handle_shop_jail_callback,
+)
 from bot.handlers.game.roulette_handlers import (
     handle_pinned_service_message,
     handle_roulette_callback,
@@ -205,6 +210,10 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_credit_repay_callback, pattern=r'^shop_credit_r_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_callback, pattern=r'^shop_credit_e_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_confirm_callback, pattern=r'^shop_credit_e_ok_\d+$'))
+
+    application.add_handler(CallbackQueryHandler(handle_shop_jail_callback, pattern=r'^shop_jail_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_jail_put_callback, pattern=r'^jail_put_\d+_(duel|credit)_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_jail_bail_callback, pattern=r'^jail_bail_\d+$'))
 
     # Roulette (casino) handlers
     application.add_handler(CommandHandler('roulette', roulette_cmd, filters=ne))

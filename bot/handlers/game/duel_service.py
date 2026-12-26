@@ -299,7 +299,7 @@ def create_duel(
     Returns:
         (success, reason, duel). Коды ошибок: feature_disabled, not_registered,
         police_on_duty, police_called, already_challenged, already_in_duel, target_busy, target_not_richer,
-        invalid_stake, insufficient_funds, credit_overdue.
+        invalid_stake, insufficient_funds, credit_overdue, jailed, officer.
     """
     config = get_config_by_game_id(db_session, game_id)
     c = config.constants
@@ -308,9 +308,14 @@ def create_duel(
 
     if not _is_active_player(db_session, game_id, challenger_id):
         return False, "not_registered", None
-    from bot.handlers.game.credit_service import get_credit_block
-    if get_credit_block(db_session, game_id, challenger_id) == "overdue":
-        return False, "credit_overdue", None
+    from bot.handlers.game import jail_service
+    from bot.handlers.game.credit_service import get_action_block
+    block = get_action_block(db_session, game_id, challenger_id, "overdue")
+    if block is not None:
+        return False, block, None
+    officer = jail_service.get_officer(db_session, game_id)
+    if officer is not None and officer.user_id == challenger_id:
+        return False, "officer", None
     if not _is_active_player(db_session, game_id, target_id):
         return False, "target_not_richer", None
 

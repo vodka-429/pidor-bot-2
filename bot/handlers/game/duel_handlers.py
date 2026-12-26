@@ -6,6 +6,7 @@ from html import escape as html_escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 
 from bot.app.models import TGUser
+from bot.handlers.game import jail_service
 from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.coin_service import get_balances
 from bot.handlers.game.config import get_config
@@ -42,6 +43,8 @@ from bot.handlers.game.text_static import (
     DUEL_ERROR_TARGET_NOT_RICHER,
     DUEL_SELECT_STAKE,
     DUEL_SELECT_TARGET,
+    JAIL_BLOCKED,
+    JAIL_OFFICER_NO_DUEL,
     POLICE_ERROR_COOLDOWN,
     police_shop_description,
     POLICE_SHOP_NAME,
@@ -116,6 +119,8 @@ def _duel_error_text(reason: str, target: TGUser = None, min_stake: int = 2) -> 
         "insufficient_funds": f"❌ Недостаточно койнов. Минимум {min_stake} 🪙.",
         "invalid_stake": DUEL_ERROR_GENERIC,
         "credit_overdue": CREDIT_BLOCK_OVERDUE,
+        "jailed": JAIL_BLOCKED,
+        "officer": JAIL_OFFICER_NO_DUEL,
         "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
     }
     return messages.get(reason, DUEL_ERROR_GENERIC)
@@ -135,6 +140,10 @@ async def handle_shop_duel_callback(update: Update, context: ECallbackContext):
         return
 
     db = context.db_session
+    officer = jail_service.get_officer(db, context.game.id)
+    if officer is not None and officer.user_id == context.tg_user.id:
+        await query.answer(JAIL_OFFICER_NO_DUEL, show_alert=True)
+        return
     today = _today(current_datetime())
     fight_year, fight_day = get_duel_target_day(db, context.game.id, today, c.duel_same_day)
     police_call = get_police_call(db, context.game.id, fight_year, fight_day)
@@ -334,6 +343,7 @@ async def handle_shop_police_confirm_callback(update: Update, context: ECallback
                 "feature_disabled": DUEL_ERROR_DISABLED,
                 "already_called": DUEL_ERROR_POLICE_ON_DUTY,
                 "credit_overdue": CREDIT_BLOCK_OVERDUE,
+                "jailed": JAIL_BLOCKED,
                 "insufficient_funds": f"❌ Недостаточно койнов. Нужно {c.police_price} 🪙.",
                 "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
             }

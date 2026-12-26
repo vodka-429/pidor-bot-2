@@ -93,6 +93,15 @@ class GameConstants:
                 списания, в процентах, минимум 1 койн (по умолчанию: 10)
             credit_extension_days: На сколько дней продлевается кредит (по умолчанию: 7)
 
+        Тюрьма и участковый:
+            jail_enabled: Включены ли участковый и тюрьма (кнопка «Участок» в /pidorshop).
+                Выключенный флаг сразу освобождает всех и снимает полномочия (по умолчанию: False)
+            jail_bail_price: Залог за посаженного за дуэль, уходит в банк чата (по умолчанию: 10)
+            jail_debtor_cooldown_days: Одного должника сажают не чаще раза за столько дней
+                (по умолчанию: 7)
+            jail_max_hours: Через сколько часов срок истекает, если розыгрышей не было
+                (по умолчанию: 72)
+
         Рулетка (казино, бета):
             roulette_enabled: Включена ли рулетка (команда /roulette, кнопка «Открыть казино»).
                 Выключенный флаг не мешает докрутить уже открытый стол (по умолчанию: False).
@@ -187,6 +196,12 @@ class GameConstants:
     credit_bank_max_percent: int = 30
     credit_penalty_percent: int = 10
     credit_extension_days: int = 7
+
+    # Тюрьма и участковый
+    jail_enabled: bool = False
+    jail_bail_price: int = 10
+    jail_debtor_cooldown_days: int = 7
+    jail_max_hours: int = 72
 
     # Рулетка
     roulette_tables_per_day: int = 1
@@ -475,6 +490,10 @@ def get_config(chat_id: int) -> ChatConfig:
         'credit_bank_max_percent': global_config.defaults.credit_bank_max_percent,
         'credit_penalty_percent': global_config.defaults.credit_penalty_percent,
         'credit_extension_days': global_config.defaults.credit_extension_days,
+        'jail_enabled': global_config.defaults.jail_enabled,
+        'jail_bail_price': global_config.defaults.jail_bail_price,
+        'jail_debtor_cooldown_days': global_config.defaults.jail_debtor_cooldown_days,
+        'jail_max_hours': global_config.defaults.jail_max_hours,
     }
 
     # Применяем переопределения для конкретного чата

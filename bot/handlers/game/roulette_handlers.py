@@ -74,6 +74,7 @@ from bot.handlers.game.text_static import (
     ROULETTE_WINNERS_HEADER,
     ROULETTE_ZERO_TEXT,
 )
+from bot.handlers.game.text_static import JAIL_BLOCKED
 from bot.handlers.game.transfer_service import get_or_create_chat_bank
 from bot.utils import ECallbackContext
 
@@ -107,6 +108,7 @@ def _error_text(reason: str, constants) -> str:
         "window_closed": ROULETTE_ERROR_WINDOW_CLOSED,
         "table_limit": ROULETTE_ERROR_TABLE_LIMIT,
         "credit_overdue": CREDIT_BLOCK_OVERDUE,
+        "jailed": JAIL_BLOCKED,
     }
     return messages.get(reason, ROULETTE_ERROR_GENERIC)
 

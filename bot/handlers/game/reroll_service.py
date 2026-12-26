@@ -2,7 +2,7 @@
 import logging
 import random
 from datetime import date
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from sqlmodel import select
 
@@ -70,7 +70,8 @@ def execute_reroll(
     initiator_id: int,
     players: List[TGUser],
     current_date: date,
-    immunity_enabled: bool = True
+    immunity_enabled: bool = True,
+    excluded_ids: Optional[Set[int]] = None,
 ) -> Tuple[TGUser, TGUser, SelectionResult, List[UserAchievement], Optional[Tuple[TGUser, int, int, int]]]:
     """
     Выполнить перевыбор.
@@ -90,6 +91,7 @@ def execute_reroll(
         players: Список всех игроков для перевыбора
         current_date: Текущая дата для проверки эффектов
         immunity_enabled: Включена ли защита (по умолчанию True)
+        excluded_ids: Кого не выбирать (зеки); своп считается по всем players
 
     Returns:
         Кортеж (старый_победитель, новый_победитель, selection_result, awarded_achievements, coin_swap)
@@ -112,9 +114,12 @@ def execute_reroll(
     if not config.constants.reroll_enabled:
         raise ValueError("Reroll is disabled for this chat")
 
-    from bot.handlers.game.credit_service import get_credit_block
-    if get_credit_block(db_session, game_id, initiator_id) == "overdue":
+    from bot.handlers.game.credit_service import get_action_block
+    block = get_action_block(db_session, game_id, initiator_id, "overdue")
+    if block == "credit_overdue":
         raise ValueError("Reroll is not allowed with an overdue credit")
+    if block is not None:
+        raise ValueError(f"Reroll is not allowed: {block}")
 
     # Получаем результат игры
     stmt = select(GameResult).where(
@@ -148,14 +153,17 @@ def execute_reroll(
     # Выбираем нового победителя с учётом эффектов (защита, двойной шанс)
     from bot.handlers.game.selection_service import select_winner_with_effects
 
+    # Если кроме исключённых никого нет - выбираем из всех
+    draw_players = [p for p in players if p.id not in (excluded_ids or set())] or players
+
     selection_result = select_winner_with_effects(
-        db_session, game_id, players, current_date, immunity_enabled
+        db_session, game_id, draw_players, current_date, immunity_enabled
     )
 
     # Если все игроки защищены - выбираем случайного (fallback)
     if selection_result.all_protected:
         logger.warning(f"All players protected during reroll in game {game_id}, selecting random")
-        new_winner = random.choice(players)
+        new_winner = random.choice(draw_players)
     else:
         new_winner = selection_result.winner
 

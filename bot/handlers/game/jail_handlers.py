@@ -1,0 +1,239 @@
+"""Telegram handlers: «Участок» в /pidorshop, посадка, залог и экран зека."""
+import logging
+from html import escape as html_escape
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+
+from bot.app.models import JAIL_REASON_CREDIT
+from bot.handlers.game import jail_service
+from bot.handlers.game.coin_service import get_balance
+from bot.handlers.game.commands import current_datetime, ensure_game
+from bot.handlers.game.config import get_config
+from bot.handlers.game.deposit_service import get_open_deposit
+from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc
+from bot.handlers.game.telegram_title_service import sync_status_tags
+from bot.handlers.game.text_static import (
+    CREDIT_SHOP_NAME,
+    DEPOSIT_SHOP_NAME,
+    JAIL_ANNOUNCEMENT,
+    JAIL_ANNOUNCEMENT_BAIL,
+    JAIL_ANNOUNCEMENT_DEBT,
+    JAIL_BAIL_BUTTON,
+    JAIL_BAIL_DONE,
+    JAIL_ERROR_DISABLED,
+    JAIL_ERROR_FUNDS,
+    JAIL_ERRORS,
+    JAIL_OFFICER_CAN,
+    JAIL_OFFICER_DONE,
+    JAIL_OFFICER_EMPTY,
+    JAIL_OFFICER_LINE,
+    JAIL_OFFICER_NOBODY,
+    JAIL_PRISONER_HINT_BAIL,
+    JAIL_PRISONER_HINT_DEBT,
+    JAIL_PRISONER_LINE,
+    JAIL_PRISONER_VIEW,
+    JAIL_PRISONERS_EMPTY,
+    JAIL_PRISONERS_HEADER,
+    JAIL_PUT_BUTTON,
+    JAIL_PUT_DONE,
+    JAIL_REASON_TEXT,
+    JAIL_SCREEN_HEADER,
+    JAIL_SHOP_NAME,
+    SHOP_ERROR_NOT_YOUR_SHOP,
+)
+from bot.utils import ECallbackContext
+
+logger = logging.getLogger(__name__)
+
+
+def jail_callback(owner_id: int) -> str:
+    return f"shop_jail_{owner_id}"
+
+
+def jail_put_callback(target_id: int, reason: str, owner_id: int) -> str:
+    return f"jail_put_{target_id}_{reason}_{owner_id}"
+
+
+def jail_bail_callback(sentence_id: int) -> str:
+    return f"jail_bail_{sentence_id}"
+
+
+def _back_button(owner_id: int) -> InlineKeyboardButton:
+    return InlineKeyboardButton("⬅️ Назад в магазин", callback_data=f"shop_back_{owner_id}")
+
+
+def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, today):
+    """Экран участка: (текст HTML, клавиатура). Кнопки посадки видит только участковый."""
+    def _name(uid: int) -> str:
+        return jail_service.get_user_name(db, uid)
+
+    officer = jail_service.get_officer(db, game_id)
+    lines = [
+        JAIL_SCREEN_HEADER,
+        "",
+        JAIL_OFFICER_LINE.format(user=html_escape(_name(officer.user_id)))
+        if officer is not None else JAIL_OFFICER_EMPTY,
+        "",
+    ]
+    rows = []
+    sentences = jail_service.get_active_sentences(db, game_id)
+    if sentences:
+        lines.append(JAIL_PRISONERS_HEADER)
+    else:
+        lines.append(JAIL_PRISONERS_EMPTY)
+    for sentence in sentences:
+        name = _name(sentence.user_id)
+        lines.append(JAIL_PRISONER_LINE.format(
+            user=html_escape(name), reason=JAIL_REASON_TEXT[sentence.reason],
+        ))
+        if sentence.reason != JAIL_REASON_CREDIT and sentence.user_id != user_id:
+            rows.append([InlineKeyboardButton(
+                JAIL_BAIL_BUTTON.format(user=name, price=constants.jail_bail_price),
+                callback_data=jail_bail_callback(sentence.id),
+            )])
+
+    if officer is not None and officer.user_id == user_id:
+        lines.append("")
+        if jail_service.get_today_sentence(db, game_id, today) is not None:
+            lines.append(JAIL_OFFICER_DONE)
+        else:
+            candidates = jail_service.get_jail_candidates(db, game_id, today)
+            lines.append(JAIL_OFFICER_CAN if candidates else JAIL_OFFICER_NOBODY)
+            for candidate in candidates:
+                rows.append([InlineKeyboardButton(
+                    JAIL_PUT_BUTTON.format(
+                        user=_name(candidate.user_id), reason=JAIL_REASON_TEXT[candidate.reason],
+                    ),
+                    callback_data=jail_put_callback(candidate.user_id, candidate.reason, owner_id),
+                )])
+    rows.append([_back_button(owner_id)])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def build_prisoner_view(db, game_id: int, user_id: int, owner_id: int, constants):
+    """Экран вместо магазина: (текст HTML, клавиатура) или None, если игрок не сидит."""
+    sentence = jail_service.get_active_sentence(db, game_id, user_id)
+    if sentence is None:
+        return None
+    until = as_utc(sentence.expires_at).astimezone(MOSCOW_TZ)
+    text = JAIL_PRISONER_VIEW.format(
+        reason=JAIL_REASON_TEXT[sentence.reason],
+        until=f"{until:%d.%m %H:%M}",
+        balance=get_balance(db, game_id, user_id),
+    )
+    if sentence.reason == JAIL_REASON_CREDIT:
+        text += JAIL_PRISONER_HINT_DEBT
+    else:
+        text += JAIL_PRISONER_HINT_BAIL.format(price=constants.jail_bail_price)
+
+    from bot.handlers.game import credit_service
+    buttons = []
+    if credit_service.get_open_credit(db, game_id, user_id) is not None:
+        buttons.append((CREDIT_SHOP_NAME, "credit"))
+    if get_open_deposit(db, game_id, user_id) is not None:
+        buttons.append((DEPOSIT_SHOP_NAME, "deposit"))
+    if constants.totalizator_enabled:
+        from bot.handlers.game.totalizator_service import get_user_open_totalizators
+        if get_user_open_totalizators(db, game_id, user_id):
+            buttons.append(("🎰 Тотализатор", "totalizator"))
+    buttons.append(("🏦 Банк", "bank"))
+    buttons.append((JAIL_SHOP_NAME, "jail"))
+    keys = [
+        InlineKeyboardButton(label, callback_data=f"shop_{item}_{owner_id}")
+        for label, item in buttons
+    ]
+    rows = [keys[index:index + 2] for index in range(0, len(keys), 2)]
+    return text, InlineKeyboardMarkup(rows)
+
+
+@ensure_game
+async def handle_shop_jail_callback(update: Update, context: ECallbackContext):
+    """Кнопка «Участок»."""
+    query = update.callback_query
+    owner_id = int(query.data.split("_")[-1])
+    if query.from_user.id != owner_id:
+        await query.answer(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
+        return
+    constants = get_config(update.effective_chat.id).constants
+    if not constants.jail_enabled:
+        await query.answer(JAIL_ERROR_DISABLED, show_alert=True)
+        return
+    text, keyboard = build_jail_view(
+        context.db_session, context.game.id, context.tg_user.id, owner_id, constants,
+        current_datetime().date(),
+    )
+    await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+    await query.answer()
+
+
+@ensure_game
+async def handle_jail_put_callback(update: Update, context: ECallbackContext):
+    """Участковый сажает: объявление в чате с кнопкой залога."""
+    query = update.callback_query
+    _, _, target, reason, owner = query.data.split("_")
+    target_id, owner_id = int(target), int(owner)
+    if query.from_user.id != owner_id:
+        await query.answer(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
+        return
+    constants = get_config(update.effective_chat.id).constants
+    db = context.db_session
+    success, code, sentence = jail_service.jail_player(
+        db, context.game.id, context.tg_user.id, target_id, reason, current_datetime().date(),
+    )
+    if not success:
+        await query.answer(JAIL_ERRORS[code], show_alert=True)
+        return
+
+    text = JAIL_ANNOUNCEMENT.format(
+        officer=html_escape(context.tg_user.full_username()),
+        target=html_escape(jail_service.get_user_name(db, target_id)),
+        reason=JAIL_REASON_TEXT[sentence.reason],
+    )
+    keyboard = None
+    if sentence.reason == JAIL_REASON_CREDIT:
+        text += JAIL_ANNOUNCEMENT_DEBT
+    else:
+        price = constants.jail_bail_price
+        text += JAIL_ANNOUNCEMENT_BAIL.format(price=price)
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(
+            JAIL_BAIL_BUTTON.format(user=jail_service.get_user_name(db, target_id), price=price),
+            callback_data=jail_bail_callback(sentence.id),
+        )]])
+    await query.edit_message_text(JAIL_PUT_DONE)
+    await query.answer()
+    await update.effective_chat.send_message(text, parse_mode="HTML", reply_markup=keyboard)
+    await sync_status_tags(
+        context.bot, update.effective_chat.id, db, context.game.id, user_id=target_id,
+    )
+
+
+@ensure_game
+async def handle_jail_bail_callback(update: Update, context: ECallbackContext):
+    """Залог: нажать может любой, кроме самого зека."""
+    query = update.callback_query
+    sentence_id = int(query.data.split("_")[-1])
+    constants = get_config(update.effective_chat.id).constants
+    db = context.db_session
+    success, code, sentence = jail_service.pay_bail(
+        db, context.game.id, sentence_id, context.tg_user.id, current_datetime().year,
+    )
+    if not success:
+        text = (
+            JAIL_ERROR_FUNDS.format(price=constants.jail_bail_price)
+            if code == "insufficient_funds" else JAIL_ERRORS[code]
+        )
+        await query.answer(text, show_alert=True)
+        return
+    target_id = sentence.user_id
+    await query.answer("💸 Залог внесён")
+    await update.effective_chat.send_message(
+        JAIL_BAIL_DONE.format(
+            payer=html_escape(context.tg_user.full_username()),
+            price=sentence.bail_amount,
+            target=html_escape(jail_service.get_user_name(db, target_id)),
+        ),
+        parse_mode="HTML",
+    )
+    await sync_status_tags(
+        context.bot, update.effective_chat.id, db, context.game.id, user_id=target_id,
+    )

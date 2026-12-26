@@ -18,6 +18,7 @@ from sqlmodel import select
 from bot.app.models import (
     CREDIT_STATUS_OPEN,
     CREDIT_STATUS_REPAID,
+    STATUS_TAG_DEBTOR,
     CoinCredit,
     CoinDuel,
     Game,
@@ -37,6 +38,9 @@ from bot.handlers.game.deposit_service import (
 from bot.handlers.game.shop_service import spend_coins
 from bot.handlers.game.text_static import (
     CREDIT_BLOCK_HEADER,
+    CREDIT_BLOCK_OPEN,
+    CREDIT_BLOCK_OVERDUE,
+    JAIL_BLOCKED,
     CREDIT_LINE_DEBTOR,
     CREDIT_LINE_DEPOSIT_CLOSED,
     CREDIT_LINE_GRACE,
@@ -139,6 +143,40 @@ def get_credit_block(db_session, game_id: int, user_id: int) -> Optional[str]:
     return "overdue" if credit.overdue_since is not None else "open"
 
 
+def get_action_block(db_session, game_id: int, user_id: int, credit_level: str) -> Optional[str]:
+    """
+    Единая точка запретов на действие: None | "jailed" | "credit_overdue" | "credit_open".
+
+    credit_level - что запрещено должнику: "open" (при любом открытом кредите) или
+    "overdue" (только при просрочке). Тюрьма проверяется первой.
+    """
+    from bot.handlers.game import jail_service
+
+    if jail_service.get_active_sentence(db_session, game_id, user_id) is not None:
+        return "jailed"
+    block = get_credit_block(db_session, game_id, user_id)
+    if block is not None and credit_level == "open":
+        return "credit_open"
+    if block == "overdue":
+        return "credit_overdue"
+    return None
+
+
+def get_block_text(block: str) -> str:
+    """Текст alert по коду get_action_block."""
+    return {
+        "jailed": JAIL_BLOCKED,
+        "credit_open": CREDIT_BLOCK_OPEN,
+        "credit_overdue": CREDIT_BLOCK_OVERDUE,
+    }[block]
+
+
+def _release_from_jail(db_session, game_id: int, user_id: int) -> None:
+    from bot.handlers.game import jail_service
+
+    jail_service.release_on_repay(db_session, game_id, user_id)
+
+
 def get_earned_30d(db_session, game_id: int, user_id: int, now_utc: Optional[datetime] = None) -> int:
     """Заработок игрока за последние 30 дней (только белый список причин)."""
     now_utc = now_utc or datetime.utcnow()
@@ -224,7 +262,7 @@ def open_credit(
 
     Returns:
         (success, reason, credit). Коды ошибок: feature_disabled, invalid_term,
-        not_registered, already_open, invalid_amount, limit_exceeded, bank_limit.
+        not_registered, jailed, already_open, invalid_amount, limit_exceeded, bank_limit.
     """
     c = get_config_by_game_id(db_session, game_id).constants
     if not c.credit_enabled:
@@ -238,6 +276,8 @@ def open_credit(
     rate_bp = rate_to_bp(get_key_rate())
 
     _lock_game(db_session, game_id)
+    if get_action_block(db_session, game_id, user_id, "overdue") == "jailed":
+        return False, "jailed", None
     if get_open_credit(db_session, game_id, user_id) is not None:
         return False, "already_open", None
     if amount <= 0 or amount not in c.credit_amounts or amount > c.credit_max_amount:
@@ -341,6 +381,8 @@ def repay_credit(
         return False, "insufficient_funds", credit, 0
     _apply_payment(db_session, credit, paid, today.year)
     closed = _close_if_paid(db_session, credit)
+    if closed:
+        _release_from_jail(db_session, game_id, user_id)
     db_session.commit()
     logger.info("Credit %s payment: user=%s paid=%s closed=%s", credit.id, user_id, paid, closed)
     return True, "repaid" if closed else "partial", credit, paid
@@ -487,6 +529,7 @@ def _settle_one(
     )
     if _close_if_paid(db_session, credit):
         event.kind = EVENT_REPAID
+        _release_from_jail(db_session, credit.game_id, credit.user_id)
     elif not overdue:
         if not credit.grace_used and _locked_in_duels(db_session, credit, today, arrested) >= left:
             credit.grace_used = True
@@ -526,16 +569,27 @@ def settle_credits(db_session, game_id: int, today: date, pay_year: int) -> List
 
 
 def _get_unmarked_debts(db_session, game_id: int) -> List[CoinCredit]:
-    """Просроченные кредиты активных игроков, у которых тега "должник" по факту нет."""
+    """Просроченные кредиты активных игроков, у которых тега "должник" по факту нет
+    (в том числе потому, что сейчас висит «зек»)."""
     credits = db_session.exec(
         select(CoinCredit).where(
             CoinCredit.game_id == game_id,
             CoinCredit.status == CREDIT_STATUS_OPEN,
             CoinCredit.overdue_since.is_not(None),
-            CoinCredit.tag_visible == False,  # noqa: E712
         ).order_by(CoinCredit.id)
     ).all()
-    return [c for c in credits if _is_active_player(db_session, game_id, c.user_id)]
+    debts = []
+    for credit in credits:
+        link = db_session.exec(
+            select(GamePlayer).where(
+                GamePlayer.game_id == game_id, GamePlayer.user_id == credit.user_id,
+            )
+        ).first()
+        if link is None or not link.is_active:
+            continue
+        if not (link.status_tag == STATUS_TAG_DEBTOR and link.status_tag_visible):
+            debts.append(credit)
+    return debts
 
 
 def get_unmarked_debtor_ids(db_session, game_id: int) -> set:

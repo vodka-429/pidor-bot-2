@@ -159,10 +159,11 @@ def process_purchase(db_session, game_id: int, user_id: int, price: int, year: i
     # Локальный импорт для избежания циклической зависимости
     from bot.handlers.game.transfer_service import get_or_create_chat_bank
 
-    # Должнику с просрочкой покупки закрыты
-    from bot.handlers.game.credit_service import get_credit_block
-    if get_credit_block(db_session, game_id, user_id) == "overdue":
-        return False, "credit_overdue", 0
+    # Зеку и должнику с просрочкой покупки закрыты
+    from bot.handlers.game.credit_service import get_action_block
+    block = get_action_block(db_session, game_id, user_id, "overdue")
+    if block is not None:
+        return False, block, 0
 
     # Проверяем баланс
     if not can_afford(db_session, game_id, user_id, price):
@@ -378,6 +379,16 @@ def get_shop_items(chat_id: int = 0) -> List[Dict[str, any]]:
             'callback_data': 'shop_deposit'
         })
 
+    if constants.jail_enabled:
+        from bot.handlers.game.text_static import JAIL_SHOP_DESCRIPTION, JAIL_SHOP_NAME
+        items.append({
+            'name': JAIL_SHOP_NAME,
+            'short_name': JAIL_SHOP_NAME,
+            'price': None,
+            'description': JAIL_SHOP_DESCRIPTION,
+            'callback_data': 'shop_jail'
+        })
+
     # Банк чата (всегда доступен)
     items.append({
         'name': '🏦 Банк чата',
@@ -431,6 +442,13 @@ def buy_immunity(db_session, game_id: int, buyer_id: int, target_id: int, year: 
 
     # Вычисляем завтрашний день (день действия защиты)
     target_year, target_day = calculate_next_day(current_date, year)
+
+    # Зек пропускает тот розыгрыш: защищать его незачем
+    from bot.handlers.game import jail_service
+    if target_id != buyer_id and jail_service.is_skipping_day(
+        db_session, game_id, target_id, target_year, target_day, current_date
+    ):
+        return False, "target_jailed", 0
 
     # Проверяем, не занят ли уже слот защиты у цели
     target_effect = get_or_create_player_effects(db_session, game_id, target_id)
@@ -549,6 +567,13 @@ def buy_double_chance(db_session, game_id: int, user_id: int, target_user_id: in
 
     if expected_price is not None and expected_price != price:
         return False, f"price_changed:{price}", 0
+
+    # Зек пропускает тот розыгрыш: двойной шанс ему незачем
+    from bot.handlers.game import jail_service
+    if target_user_id != user_id and jail_service.is_skipping_day(
+        db_session, game_id, target_user_id, target_year, target_day, current_date
+    ):
+        return False, "target_jailed", 0
 
     # Обрабатываем покупку с комиссией
     success, message, commission = process_purchase(

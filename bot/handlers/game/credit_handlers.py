@@ -13,6 +13,7 @@ from bot.handlers.game.credit_service import (
     calc_credit_interest,
     check_extension,
     extend_credit,
+    get_action_block,
     get_credit_options,
     get_debt_left,
     get_due_on,
@@ -23,7 +24,7 @@ from bot.handlers.game.credit_service import (
 )
 from bot.handlers.game.deposit_service import rate_to_bp
 from bot.handlers.game.shop_helpers import format_date_readable
-from bot.handlers.game.telegram_title_service import sync_debtor_tags
+from bot.handlers.game.telegram_title_service import sync_status_tags
 from bot.handlers.game.text_static import (
     CREDIT_AMOUNT_BUTTON,
     CREDIT_CONFIRM,
@@ -52,6 +53,7 @@ from bot.handlers.game.text_static import (
     CREDIT_TERM_BUTTON,
     CREDIT_VIEW,
     CREDIT_VIEW_OVERDUE,
+    JAIL_BLOCKED,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
 from bot.utils import ECallbackContext
@@ -112,6 +114,7 @@ def _readable(value: date) -> str:
 
 def _error_text(reason: str) -> str:
     messages = {
+        "jailed": JAIL_BLOCKED,
         "feature_disabled": CREDIT_ERROR_DISABLED,
         "not_registered": CREDIT_ERROR_NOT_REGISTERED,
         "already_open": CREDIT_ERROR_ALREADY_OPEN,
@@ -177,6 +180,9 @@ async def handle_shop_credit_callback(update: Update, context: ECallbackContext)
     if not c.credit_enabled:
         await query.answer(CREDIT_ERROR_DISABLED, show_alert=True)
         return
+    if get_action_block(db, context.game.id, context.tg_user.id, "overdue") == "jailed":
+        await query.answer(JAIL_BLOCKED, show_alert=True)
+        return
 
     options, reason, limit = get_credit_options(db, context.game.id, context.tg_user.id)
     if not options:
@@ -207,6 +213,8 @@ async def _check_new_credit(update: Update, context: ECallbackContext, term: int
         reason = "feature_disabled"
     elif term not in c.credit_terms:
         reason = "invalid_term"
+    elif get_action_block(context.db_session, context.game.id, context.tg_user.id, "overdue") == "jailed":
+        reason = "jailed"
     elif get_open_credit(context.db_session, context.game.id, context.tg_user.id) is not None:
         reason = "already_open"
     if reason is not None:
@@ -326,7 +334,7 @@ async def handle_shop_credit_repay_callback(update: Update, context: ECallbackCo
     await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[_back_button(owner_id)]]))
     await query.answer()
     if reason == "repaid":
-        await sync_debtor_tags(
+        await sync_status_tags(
             context.bot, update.effective_chat.id, context.db_session,
             context.game.id, user_id=context.tg_user.id,
         )
