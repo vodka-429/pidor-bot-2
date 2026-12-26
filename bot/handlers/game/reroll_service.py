@@ -112,6 +112,10 @@ def execute_reroll(
     if not config.constants.reroll_enabled:
         raise ValueError("Reroll is disabled for this chat")
 
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, initiator_id) == "overdue":
+        raise ValueError("Reroll is not allowed with an overdue credit")
+
     # Получаем результат игры
     stmt = select(GameResult).where(
         GameResult.game_id == game_id,

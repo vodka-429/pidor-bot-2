@@ -471,6 +471,23 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             awarded_achievements.extend(monthly_achievements)
             logger.info(f"Awarded {len(monthly_achievements)} monthly achievements for {prev_year}-{prev_month:02d}")
 
+        # Кредиты - последними: сначала все выплаты этого розыгрыша (дуэли, рулетка, вклады,
+        # достижения), потом списание. Сбой кредитов не должен ломать розыгрыш.
+        credits_block = ""
+        from bot.handlers.game import credit_service
+        try:
+            with context.db_session.begin_nested():
+                credit_events = credit_service.settle_credits(
+                    context.db_session, context.game.id,
+                    _date(cur_year, 1, 1) + _timedelta(days=cur_day - 1), cur_year,
+                )
+                credits_block = credit_service.format_credits_block(
+                    context.db_session, context.game.id, credit_events
+                )
+        except Exception as e:
+            logger.error(f"Credit settlement failed in game {context.game.id}: {e}", exc_info=True)
+            credits_block = ""
+
         if scheduled:
             context.game.next_draw_at = choose_next_draw_at(current_dt)
             context.db_session.add(context.game)
@@ -580,6 +597,10 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         if deposits_block:
             stage4_message += f"\n\n{deposits_block}"
 
+        # Добавить события по кредитам (если были)
+        if credits_block:
+            stage4_message += f"\n\n{credits_block}"
+
         # Пидор дня остался в минусе на рулетке
         if roulette_spin is not None and winner.id in roulette_spin.loser_ids:
             from bot.handlers.game.text_static import ROULETTE_PIDOR_LOST_LINE
@@ -613,6 +634,15 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 ),
                 parse_mode="HTML"
             )
+
+        # Плашки должников: после коммита и финального сообщения
+        from bot.handlers.game.telegram_title_service import sync_debtor_tags
+        try:
+            await sync_debtor_tags(
+                context.bot, update.effective_chat.id, context.db_session, context.game.id
+            )
+        except Exception as e:
+            logger.warning(f"Debtor tags sync failed in game {context.game.id}: {e}")
 
         # Уведомление о просроченных тотализаторах
         if config.constants.totalizator_enabled:
@@ -1493,17 +1523,26 @@ async def pidorfinalclose_cmd(update: Update, context: GECallbackContext):
     logger.info(f"Final voting manually closed for game {context.game.id}, year {cur_year}, winners: {winners_log}")
 
 
-def build_coins_table(player_list: list[tuple[TGUser, int]], deposits: Optional[dict] = None) -> str:
-    """Построить таблицу для отображения топа по койнам (deposits: user_id -> тело открытого вклада)"""
-    from bot.handlers.game.text_static import COINS_LIST_DEPOSIT
+def build_coins_table(
+    player_list: list[tuple[TGUser, int]], deposits: Optional[dict] = None, debtor_ids: Optional[set] = None
+) -> str:
+    """
+    Построить таблицу для отображения топа по койнам (deposits: user_id -> тело открытого вклада,
+    debtor_ids: должники без Telegram-тега).
+    """
+    from bot.handlers.game.text_static import COINS_LIST_DEPOSIT, CREDIT_DEBTOR_MARK
     deposits = deposits or {}
+    debtor_ids = debtor_ids or set()
     result = []
     for number, (tg_user, amount) in enumerate(player_list, 1):
         deposit_amount = deposits.get(tg_user.id, 0)
         deposit = COINS_LIST_DEPOSIT.format(amount=format_number(deposit_amount)) if deposit_amount > 0 else ""
+        if tg_user.id in debtor_ids:
+            deposit += CREDIT_DEBTOR_MARK
         result.append(COINS_LIST_ITEM.format(number=number,
                                              username=escape_markdown2(tg_user.full_username()),
-                                             amount=format_number(amount),
+                                             # долг по кредиту может увести сумму в минус
+                                             amount=format_number(amount).replace('-', '\\-'),
                                              deposit=deposit))
     return ''.join(result)
 
@@ -1539,6 +1578,17 @@ async def pidorcoinsme_cmd(update: Update, context: GECallbackContext):
         message += COINS_PERSONAL_DEPOSIT.format(
             amount=format_number(deposit_amount), matures=escape_markdown2(matures),
         )
+    from bot.handlers.game import credit_service
+    credit = credit_service.get_open_credit(context.db_session, context.game.id, context.tg_user.id)
+    if credit is not None:
+        from bot.handlers.game.shop_helpers import format_date_readable
+        from bot.handlers.game.text_static import COINS_PERSONAL_CREDIT, COINS_PERSONAL_CREDIT_OVERDUE
+        template = COINS_PERSONAL_CREDIT_OVERDUE if credit.overdue_since else COINS_PERSONAL_CREDIT
+        due_on = credit_service.get_due_on(credit, current_datetime().date())
+        message += template.format(
+            amount=format_number(credit_service.get_debt_left(credit)),
+            due=escape_markdown2(format_date_readable(due_on.year, due_on.timetuple().tm_yday)),
+        )
     await update.effective_chat.send_message(message, parse_mode="MarkdownV2")
     logger.info(f"Showed coin balance for user {context.tg_user.id}: {balance} coins")
 
@@ -1564,7 +1614,9 @@ async def pidorcoinsstats_cmd(update: Update, context: GECallbackContext):
 
     from bot.handlers.game.coin_service import get_open_deposit_amounts
     deposits = get_open_deposit_amounts(context.db_session, context.game.id)
-    player_table = build_coins_table(leaderboard, deposits)
+    from bot.handlers.game import credit_service
+    debtor_ids = credit_service.get_unmarked_debtor_ids(context.db_session, context.game.id)
+    player_table = build_coins_table(leaderboard, deposits, debtor_ids)
     answer = COINS_CURRENT_YEAR.format(player_stats=player_table,
                                        player_count=len(context.game.players))
     await update.effective_chat.send_message(answer, parse_mode="MarkdownV2")
@@ -1612,6 +1664,11 @@ async def pidorshop_cmd(update: Update, context: GECallbackContext):
     )
     if config.constants.deposit_enabled:
         add_deposit_status(context.db_session, context.game.id, context.tg_user.id, active_effects)
+
+    from bot.handlers.game import credit_service
+    credit_service.add_credit_status(
+        context.db_session, context.game.id, context.tg_user.id, active_effects, current_date
+    )
 
     # Создаём клавиатуру магазина с owner_user_id для проверки прав и информацией об активных эффектах
     # ВАЖНО: используем tg_id (Telegram ID), а не id (внутренний ID БД)
@@ -1767,6 +1824,9 @@ async def handle_shop_immunity_target_callback(update: Update, context: GECallba
         if message == "insufficient_funds":
             balance = get_balance(context.db_session, context.game.id, context.tg_user.id)
             response_text = immunity_msgs['error_insufficient_funds'].format(balance=format_number(balance))
+        elif message == "credit_overdue":
+            from bot.handlers.game.text_static import CREDIT_BLOCK_OVERDUE
+            response_text = escape_markdown2(CREDIT_BLOCK_OVERDUE)
         elif message.startswith("already_protected:"):
             existing_buyer_id = int(message.split(":")[1])
             stmt = sa_select(TGUser).where(TGUser.id == existing_buyer_id)
@@ -2189,6 +2249,9 @@ async def handle_shop_predict_confirm_callback(update: Update, context: GECallba
         if message == "insufficient_funds":
             balance = get_balance(context.db_session, context.game.id, context.tg_user.id)
             response_text = prediction_msgs['error_insufficient_funds'].format(balance=format_number(balance))
+        elif message == "credit_overdue":
+            from bot.handlers.game.text_static import CREDIT_BLOCK_OVERDUE
+            response_text = escape_markdown2(CREDIT_BLOCK_OVERDUE)
         elif message == "already_exists":
             response_text = prediction_msgs['error_already_exists']
         elif message == "self_prediction":
@@ -2354,6 +2417,9 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
             response_text = double_chance_msgs['error_insufficient_funds'].format(
                 price=expected_price, balance=format_number(balance)
             )
+        elif message == "credit_overdue":
+            from bot.handlers.game.text_static import CREDIT_BLOCK_OVERDUE
+            response_text = escape_markdown2(CREDIT_BLOCK_OVERDUE)
         elif message == "already_bought_today":
             response_text = double_chance_msgs['error_already_bought_today']
         else:
@@ -2420,6 +2486,12 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
     if not can_reroll(context.db_session, game_id, year, day):
         await query.answer(reroll_msgs['error_already_used'], show_alert=True)
         logger.info(f"Reroll already used for game {game_id}, {year}-{day}")
+        return
+
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, game_id, context.tg_user.id) == "overdue":
+        from bot.handlers.game.text_static import CREDIT_BLOCK_OVERDUE
+        await query.answer(CREDIT_BLOCK_OVERDUE, show_alert=True)
         return
 
     # Проверяем баланс
@@ -2692,6 +2764,12 @@ async def handle_shop_transfer_callback(update: Update, context: GECallbackConte
         await query.answer(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
         return
 
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) is not None:
+        from bot.handlers.game.text_static import CREDIT_BLOCK_OPEN
+        await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
+        return
+
     # Получаем конфигурацию и сообщения
     config = get_config(update.effective_chat.id)
     transfer_msgs = get_transfer_messages(config)
@@ -2841,7 +2919,10 @@ async def handle_shop_transfer_amount_callback(update: Update, context: GECallba
     # Проверяем кулдаун (по year+day)
     can_do, error = can_transfer(context.db_session, context.game.id, context.tg_user.id, cur_year, cur_day)
     if not can_do:
-        if error == "already_transferred_today":
+        if error == "credit_open":
+            from bot.handlers.game.text_static import CREDIT_BLOCK_OPEN
+            await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
+        elif error == "already_transferred_today":
             await query.answer("❌ Вы уже совершали перевод сегодня", show_alert=True)
             await query.edit_message_text(
                 text=transfer_msgs['error_cooldown'],
@@ -2946,6 +3027,12 @@ async def handle_shop_bank_callback(update: Update, context: GECallbackContext):
     roulette_reserve = get_roulette_reserve(context.db_session, context.game.id)
     if roulette_reserve > 0:
         response_text += BANK_INFO_ROULETTE.format(amount=format_number(roulette_reserve))
+
+    from bot.handlers.game import credit_service
+    from bot.handlers.game.text_static import BANK_INFO_CREDITS
+    issued = credit_service.get_issued_total(context.db_session, context.game.id)
+    if issued > 0:
+        response_text += BANK_INFO_CREDITS.format(amount=format_number(issued))
 
     await query.answer()
     await query.edit_message_text(
@@ -3059,6 +3146,11 @@ async def handle_shop_predict_cancel_callback(update: Update, context: GECallbac
         current_date, immunity_cooldown_days=config.constants.immunity_cooldown_days
     )
 
+    from bot.handlers.game import credit_service
+    credit_service.add_credit_status(
+        context.db_session, context.game.id, context.tg_user.id, active_effects, current_date
+    )
+
     # Создаём клавиатуру магазина
     keyboard = create_shop_keyboard(owner_user_id=context.tg_user.tg_id, chat_id=update.effective_chat.id, active_effects=active_effects)
 
@@ -3128,6 +3220,11 @@ async def handle_shop_back_callback(update: Update, context: GECallbackContext):
     )
     if config.constants.deposit_enabled:
         add_deposit_status(context.db_session, context.game.id, context.tg_user.id, active_effects)
+
+    from bot.handlers.game import credit_service
+    credit_service.add_credit_status(
+        context.db_session, context.game.id, context.tg_user.id, active_effects, current_date
+    )
 
     # Создаём клавиатуру магазина
     keyboard = create_shop_keyboard(owner_user_id=context.tg_user.tg_id, chat_id=update.effective_chat.id, active_effects=active_effects)
@@ -3285,6 +3382,12 @@ async def handle_shop_toast_callback(update: Update, context: GECallbackContext)
     config = get_config(update.effective_chat.id)
     toast_msgs = get_toast_messages(config)
 
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) is not None:
+        from bot.handlers.game.text_static import CREDIT_BLOCK_OPEN
+        await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
+        return
+
     # Проверяем баланс заранее
     balance = get_balance(context.db_session, context.game.id, context.tg_user.id)
     if balance < config.constants.toast_price:
@@ -3352,6 +3455,12 @@ async def handle_shop_toast_select_callback(update: Update, context: GECallbackC
 
     config = get_config(update.effective_chat.id)
     toast_msgs = get_toast_messages(config)
+
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) is not None:
+        from bot.handlers.game.text_static import CREDIT_BLOCK_OPEN
+        await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
+        return
 
     # Проверяем баланс
     balance = get_balance(context.db_session, context.game.id, context.tg_user.id)
@@ -3542,6 +3651,12 @@ async def handle_tot_create_callback(update: Update, context: GECallbackContext)
 
     if query.from_user.id != owner_user_id:
         await query.answer(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
+        return
+
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) is not None:
+        from bot.handlers.game.text_static import CREDIT_BLOCK_OPEN
+        await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
         return
 
     # Лимиты
@@ -3824,6 +3939,12 @@ async def handle_tot_bet_callback(update: Update, context: GECallbackContext):
         await query.answer(TOTALIZATOR_NOT_REGISTERED, show_alert=True)
         return
 
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) is not None:
+        from bot.handlers.game.text_static import CREDIT_BLOCK_OPEN
+        await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
+        return
+
     if has_user_bet(context.db_session, tot_id, context.tg_user.id):
         await query.answer(TOTALIZATOR_ALREADY_BET, show_alert=True)
         return
@@ -3895,6 +4016,13 @@ async def handle_totalizator_creation_text(update: Update, context: GECallbackCo
 
     reply_to_message = update.message.reply_to_message
     if reply_to_message is None or reply_to_message.message_id != prompt_message_id:
+        return
+
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) is not None:
+        from bot.handlers.game.text_static import CREDIT_BLOCK_OPEN
+        _delete_totalizator_creation_state(context.db_session, kv_item)
+        await update.message.reply_text(CREDIT_BLOCK_OPEN)
         return
 
     text = update.message.text.strip()

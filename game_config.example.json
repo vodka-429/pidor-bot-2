@@ -68,7 +68,14 @@
     "duel_same_day": false,
     "deposit_enabled": false,
     "roulette_enabled": false,
-    "roulette_same_day": false
+    "roulette_same_day": false,
+    "credit_enabled": false,
+    "credit_max_amount": 50,
+    "credit_amounts": [10, 25, 50],
+    "credit_terms": [7, 14],
+    "credit_bank_max_percent": 30,
+    "credit_penalty_percent": 10,
+    "credit_extension_days": 7
   },
   "chat_overrides": {
     "-1001234567890": {

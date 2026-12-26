@@ -427,6 +427,51 @@ DEPOSIT_STATUS_WITHDRAWN = "withdrawn"
 DEPOSIT_STATUS_COLLECTED = "collected"
 
 
+class CoinCredit(SQLModel, table=True):
+    """
+    Кредит игрока из банка чата. Тело выдано из ChatBank.balance без эмиссии;
+    погашения (тело, проценты, штраф) возвращаются в банк. Списания долга нет.
+    Просрочка - открытый кредит с заполненным overdue_since.
+    """
+    id: Optional[int] = Field(default=None, primary_key=True)
+    game_id: int = Field(foreign_key="game.id", nullable=False)
+    user_id: int = Field(foreign_key="tguser.id", nullable=False)
+    rate_bp: int = Field(nullable=False)         # Ключевая ставка ЦБ * 100, зафиксирована при выдаче
+    term_days: int = Field(nullable=False)
+    principal: int = Field(nullable=False)
+    interest: int = Field(nullable=False)        # Все начисленные проценты (вместе с продлением)
+    penalty: int = Field(default=0, nullable=False)
+    principal_paid: int = Field(default=0, nullable=False)
+    interest_paid: int = Field(default=0, nullable=False)
+    penalty_paid: int = Field(default=0, nullable=False)
+    opened_date: date = Field(nullable=False)
+    due_on: date = Field(nullable=False)
+    extended_on: Optional[date] = Field(default=None)
+    reminded_for: Optional[date] = Field(default=None)   # Срок, о котором уже напомнили
+    overdue_since: Optional[date] = Field(default=None)
+    frozen_on: Optional[date] = Field(default=None)      # Игрок вышел из игры: срок заморожен
+    grace_used: bool = Field(default=False, nullable=False)  # Отсрочка из-за запертых койнов
+    tag_applied: bool = Field(default=False, nullable=False)  # Тег повешен и ещё не снят ботом
+    tag_visible: bool = Field(default=False, nullable=False)  # Тег "должник" сейчас виден в чате
+    previous_tag: Optional[str] = Field(default=None)    # Непокупной тег до плашки
+    status: str = Field(default="open", nullable=False)  # open | repaid
+    created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+    closed_at: Optional[datetime] = Field(default=None)
+
+    __table_args__ = (
+        Index('ix_coincredit_game_status', 'game_id', 'status', 'due_on'),
+        Index(
+            'unique_open_coin_credit', 'game_id', 'user_id', unique=True,
+            postgresql_where=text("status = 'open'"),
+            sqlite_where=text("status = 'open'"),
+        ),
+    )
+
+
+CREDIT_STATUS_OPEN = "open"
+CREDIT_STATUS_REPAID = "repaid"
+
+
 class CoinDuel(SQLModel, table=True):
     """Дуэль «раз на раз»: ставки списаны при создании, разборка на розыгрыше дня year+day."""
     id: Optional[int] = Field(default=None, primary_key=True)

@@ -69,8 +69,12 @@ def can_transfer(db_session, game_id: int, sender_id: int, year: int, day: int) 
 
     Returns:
         Кортеж (can_transfer, error_message)
-        error_message может быть: "ok" или "already_transferred_today"
+        error_message может быть: "ok", "credit_open" или "already_transferred_today"
     """
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, sender_id) is not None:
+        return False, "credit_open"
+
     if has_transferred_today(db_session, game_id, sender_id, year, day):
         return False, "already_transferred_today"
 
@@ -144,6 +148,10 @@ def execute_transfer(
 
     if sender_id == receiver_id:
         raise ValueError("Cannot transfer to yourself")
+
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, sender_id) is not None:
+        raise ValueError("Transfer is not allowed with an open credit")
 
     # Рассчитываем комиссию
     commission = calculate_commission(amount)

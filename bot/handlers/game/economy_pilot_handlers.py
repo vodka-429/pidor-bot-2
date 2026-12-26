@@ -4,7 +4,6 @@ import logging
 from html import escape as html_escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatMemberStatus
 from telegram.error import TelegramError
 
 from bot.app.models import KVItem
@@ -29,7 +28,16 @@ from bot.handlers.game.economy_pilot_service import (
 )
 from bot.handlers.game.membership_service import get_active_players
 from bot.handlers.game.shop_service import can_afford
-from bot.handlers.game.text_static import SHOP_ERROR_NOT_YOUR_SHOP
+from bot.handlers.game.telegram_title_service import (
+    apply_title,
+    manual_title_required,
+    restore_title,
+)
+from bot.handlers.game.text_static import (
+    CREDIT_BLOCK_OPEN,
+    CREDIT_BLOCK_OVERDUE,
+    SHOP_ERROR_NOT_YOUR_SHOP,
+)
 from bot.utils import ECallbackContext, format_number
 
 
@@ -232,6 +240,7 @@ async def handle_shop_rain_confirm_callback(update: Update, context: ECallbackCo
             "feature_disabled": "❌ Койновый дождь отключён в этом чате.",
             "buyer_daily_limit": "❌ Вы уже запускали койновый дождь сегодня.",
             "chat_daily_limit": "❌ Сегодня в этом чате уже было три койновых дождя.",
+            "credit_open": CREDIT_BLOCK_OPEN,
             "insufficient_funds": (
                 f"❌ Недостаточно койнов. Нужно {config.constants.coin_rain_price} 🪙."
             ),
@@ -360,7 +369,10 @@ async def handle_shop_phrase_confirm_callback(update: Update, context: ECallback
         auto_commit=False,
     )
     if not success:
-        message = "❌ Недостаточно койнов" if reason == "insufficient_funds" else "❌ Не удалось сохранить фразу"
+        message = {
+            "insufficient_funds": "❌ Недостаточно койнов",
+            "credit_overdue": CREDIT_BLOCK_OVERDUE,
+        }.get(reason, "❌ Не удалось сохранить фразу")
         await query.answer(message, show_alert=True)
         return
     _delete_draft(context, update.effective_chat.id, auto_commit=False)
@@ -456,53 +468,24 @@ async def _repeat_title_prompt(update: Update, context: ECallbackContext, payloa
 
 async def _apply_title(context, chat_id: int, member, title: str) -> tuple[str, str]:
     """Return (mode, previous value). mode is admin or member."""
-    if member.status == ChatMemberStatus.ADMINISTRATOR:
-        previous = getattr(member, "custom_title", None) or ""
-        await context.bot.set_chat_administrator_custom_title(
-            chat_id=chat_id,
-            user_id=context.tg_user.tg_id,
-            custom_title=title,
-        )
-        return "admin", previous
-
-    bot_member = await context.bot.get_chat_member(chat_id, context.bot.id)
-    if not getattr(bot_member, "can_manage_tags", False):
-        raise PermissionError("bot_cannot_manage_tags")
-    previous = getattr(member, "tag", None) or ""
-    await context.bot.set_chat_member_tag(
-        chat_id=chat_id,
-        user_id=context.tg_user.tg_id,
-        tag=title,
-    )
-    return "member", previous
+    return await apply_title(context.bot, chat_id, context.tg_user.tg_id, member, title)
 
 
 async def _restore_title(context, chat_id: int, mode: str, previous: str) -> None:
-    try:
-        if mode == "admin":
-            await context.bot.set_chat_administrator_custom_title(
-                chat_id=chat_id,
-                user_id=context.tg_user.tg_id,
-                custom_title=previous,
-            )
-        else:
-            await context.bot.set_chat_member_tag(
-                chat_id=chat_id,
-                user_id=context.tg_user.tg_id,
-                tag=previous,
-            )
-    except TelegramError:
-        logger.exception("Failed to restore Telegram title after database failure")
+    await restore_title(context.bot, chat_id, context.tg_user.tg_id, mode, previous)
 
 
 def _manual_title_required(member) -> bool:
-    return (
-        member.status == ChatMemberStatus.OWNER
-        or (
-            member.status == ChatMemberStatus.ADMINISTRATOR
-            and not getattr(member, "can_be_edited", False)
-        )
-    )
+    return manual_title_required(member)
+
+
+async def _reject_overdue_title(query, context) -> bool:
+    """Пока висит плашка должника, титул не меняется и не удаляется."""
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) != "overdue":
+        return False
+    await query.answer(CREDIT_BLOCK_OVERDUE, show_alert=True)
+    return True
 
 
 async def _show_manual_title_verification(query, context, title: str, clear: bool = False) -> None:
@@ -542,6 +525,8 @@ async def handle_shop_title_confirm_callback(update: Update, context: ECallbackC
         await query.answer("❌ Черновик устарел, начните заново", show_alert=True)
         return
     title = payload["title"]
+    if await _reject_overdue_title(query, context):
+        return
     config = get_config(update.effective_chat.id)
     if not can_afford(
         context.db_session, context.game.id, context.tg_user.id,
@@ -607,6 +592,8 @@ async def handle_shop_title_verify_callback(update: Update, context: ECallbackCo
         await query.answer("❌ Проверка устарела, начните заново", show_alert=True)
         return
     desired = payload.get("title", "")
+    if await _reject_overdue_title(query, context):
+        return
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, context.tg_user.tg_id)
     except TelegramError:
@@ -638,7 +625,10 @@ async def handle_shop_title_verify_callback(update: Update, context: ECallbackCo
             auto_commit=False,
         )
         if not success:
-            message = "❌ Недостаточно койнов" if reason == "insufficient_funds" else "❌ Не удалось сохранить покупку"
+            message = {
+                "insufficient_funds": "❌ Недостаточно койнов",
+                "credit_overdue": CREDIT_BLOCK_OVERDUE,
+            }.get(reason, "❌ Не удалось сохранить покупку")
             await query.answer(message, show_alert=True)
             return
     _delete_draft(context, update.effective_chat.id, auto_commit=False)
@@ -656,6 +646,8 @@ async def handle_shop_title_clear_callback(update: Update, context: ECallbackCon
     query = update.callback_query
     owner_id = _owner_id(query.data)
     if await _reject_foreign_shop(query, owner_id):
+        return
+    if await _reject_overdue_title(query, context):
         return
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, context.tg_user.tg_id)

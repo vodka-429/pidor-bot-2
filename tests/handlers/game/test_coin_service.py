@@ -354,8 +354,9 @@ def test_get_balance_handles_negative_transactions(mock_db_session):
 # ---- compute_redistribution_swap ----
 
 @pytest.mark.unit
+@patch("bot.handlers.game.coin_service.get_balance", return_value=100)
 @patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
-def test_compute_redistribution_swap_basic(mock_leaderboard, mock_db_session):
+def test_compute_redistribution_swap_basic(mock_leaderboard, mock_balance, mock_db_session):
     """Winner is the poorest of 11 players — swaps with richest."""
     players = [_make_player(i) for i in range(1, 12)]  # 11 players
     winner = players[-1]  # poorest
@@ -418,8 +419,9 @@ def test_compute_redistribution_swap_delta_zero(mock_leaderboard, mock_db_sessio
 
 
 @pytest.mark.unit
+@patch("bot.handlers.game.coin_service.get_balance", return_value=100)
 @patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
-def test_compute_redistribution_swap_zero_coins_player(mock_leaderboard, mock_db_session):
+def test_compute_redistribution_swap_zero_coins_player(mock_leaderboard, mock_balance, mock_db_session):
     """Player with 0 coins (not in leaderboard) is added to board correctly."""
     players = [_make_player(i) for i in range(1, 12)]
     winner = players[-1]  # not in leaderboard → 0 coins
@@ -438,8 +440,9 @@ def test_compute_redistribution_swap_zero_coins_player(mock_leaderboard, mock_db
 
 
 @pytest.mark.unit
+@patch("bot.handlers.game.coin_service.get_balance", return_value=190)
 @patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
-def test_compute_redistribution_swap_correct_index_mapping(mock_leaderboard, mock_db_session):
+def test_compute_redistribution_swap_correct_index_mapping(mock_leaderboard, mock_balance, mock_db_session):
     """2nd-to-last maps to 2nd richest (swap_size=2 with 20 players)."""
     players = [_make_player(i) for i in range(1, 21)]  # 20 players → swap_size=2
     winner = players[-2]  # 2nd poorest
@@ -485,9 +488,12 @@ def test_swap_counts_deposits_and_caps_delta_by_rich_wallet(
 
 
 @pytest.mark.unit
+@patch("bot.handlers.game.coin_service.get_balance", return_value=100)
 @patch("bot.handlers.game.coin_service.get_open_deposit_amounts")
 @patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
-def test_swap_ignores_deposits_when_disabled(mock_leaderboard, mock_deposits, mock_db_session):
+def test_swap_ignores_deposits_when_disabled(
+    mock_leaderboard, mock_deposits, mock_balance, mock_db_session
+):
     players = [_make_player(i) for i in range(1, 12)]
     winner = players[-1]
     mock_leaderboard.return_value = [(players[i], 100 - i * 5) for i in range(10)] + [(winner, 22)]

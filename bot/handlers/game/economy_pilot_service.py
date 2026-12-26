@@ -208,6 +208,10 @@ def execute_coin_rain(
     # Serialise all rain purchases for one chat before checking both limits.
     db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
 
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, buyer_id) is not None:
+        return False, "credit_open", [], 0
+
     buyer_purchase = db_session.exec(
         select(CoinRainPurchase).where(
             CoinRainPurchase.game_id == game_id,

@@ -27,6 +27,7 @@ from bot.handlers.game.deposit_service import (
 )
 from bot.handlers.game.shop_helpers import format_date_readable
 from bot.handlers.game.text_static import (
+    CREDIT_BLOCK_OPEN,
     DEPOSIT_AMOUNT_BUTTON,
     DEPOSIT_ERROR_ALREADY_OPEN,
     DEPOSIT_ERROR_AMOUNT,
@@ -104,6 +105,7 @@ def _open_error_text(reason: str, min_amount: Optional[int] = None) -> str:
         "feature_disabled": DEPOSIT_ERROR_DISABLED,
         "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
         "already_open": DEPOSIT_ERROR_ALREADY_OPEN,
+        "credit_open": CREDIT_BLOCK_OPEN,
         "bank_empty": DEPOSIT_ERROR_BANK_EMPTY,
         "insufficient_funds": DEPOSIT_ERROR_INSUFFICIENT.format(min_amount=min_amount or 1),
         "rate_too_low": DEPOSIT_ERROR_RATE_TOO_LOW,
@@ -152,6 +154,10 @@ async def handle_shop_deposit_callback(update: Update, context: ECallbackContext
         return
     if not c.deposit_enabled:
         await query.answer(DEPOSIT_ERROR_DISABLED, show_alert=True)
+        return
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db, context.game.id, context.tg_user.id) is not None:
+        await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
         return
 
     rate_bp = rate_to_bp(get_key_rate())

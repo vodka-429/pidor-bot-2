@@ -79,6 +79,20 @@ class GameConstants:
             deposit_max_amount: Максимальная сумма одного вклада в койнах (по умолчанию: 200).
                 Минимальная сумма зависит от ключевой ставки: проценты должны быть не меньше 1.
 
+        Кредиты:
+            credit_enabled: Выдаются ли кредиты из банка чата (кнопка «Кредит» в /pidorshop).
+                Выключенный флаг запрещает только брать новые: погашение, продление, списание
+                и плашка должника по открытым продолжают работать (по умолчанию: False)
+            credit_max_amount: Личный потолок кредита в койнах. Фактический лимит - не больше
+                заработка игрока за 30 дней (по умолчанию: 50)
+            credit_amounts: Суммы на кнопках (по умолчанию: [10, 25, 50])
+            credit_terms: Сроки в днях (по умолчанию: [7, 14])
+            credit_bank_max_percent: Какую долю банка чата (вместе с уже выданным) могут
+                занимать кредиты, в процентах (по умолчанию: 30)
+            credit_penalty_percent: Разовый штраф от остатка долга после первого неудачного
+                списания, в процентах, минимум 1 койн (по умолчанию: 10)
+            credit_extension_days: На сколько дней продлевается кредит (по умолчанию: 7)
+
         Рулетка (казино, бета):
             roulette_enabled: Включена ли рулетка (команда /roulette, кнопка «Открыть казино»).
                 Выключенный флаг не мешает докрутить уже открытый стол (по умолчанию: False).
@@ -164,6 +178,15 @@ class GameConstants:
     deposit_enabled: bool = False
     roulette_enabled: bool = False
     roulette_same_day: bool = False
+    credit_enabled: bool = False
+
+    # Кредиты
+    credit_max_amount: int = 50
+    credit_amounts: List[int] = field(default_factory=lambda: [10, 25, 50])
+    credit_terms: List[int] = field(default_factory=lambda: [7, 14])
+    credit_bank_max_percent: int = 30
+    credit_penalty_percent: int = 10
+    credit_extension_days: int = 7
 
     # Рулетка
     roulette_tables_per_day: int = 1
@@ -445,6 +468,13 @@ def get_config(chat_id: int) -> ChatConfig:
         'roulette_number_max_per_player': global_config.defaults.roulette_number_max_per_player,
         'roulette_player_max_per_table': global_config.defaults.roulette_player_max_per_table,
         'roulette_reserve_max_percent': global_config.defaults.roulette_reserve_max_percent,
+        'credit_enabled': global_config.defaults.credit_enabled,
+        'credit_max_amount': global_config.defaults.credit_max_amount,
+        'credit_amounts': global_config.defaults.credit_amounts,
+        'credit_terms': global_config.defaults.credit_terms,
+        'credit_bank_max_percent': global_config.defaults.credit_bank_max_percent,
+        'credit_penalty_percent': global_config.defaults.credit_penalty_percent,
+        'credit_extension_days': global_config.defaults.credit_extension_days,
     }
 
     # Применяем переопределения для конкретного чата
@@ -457,6 +487,8 @@ def get_config(chat_id: int) -> ChatConfig:
     # Список в конфигурации чата не должен изменять глобальные defaults или overrides.
     constants_dict['bot_username_aliases'] = list(constants_dict['bot_username_aliases'])
     constants_dict['roulette_chips'] = list(constants_dict['roulette_chips'])
+    constants_dict['credit_amounts'] = list(constants_dict['credit_amounts'])
+    constants_dict['credit_terms'] = list(constants_dict['credit_terms'])
 
     # Создаём объект GameConstants с применёнными переопределениями
     constants = GameConstants(**constants_dict)
