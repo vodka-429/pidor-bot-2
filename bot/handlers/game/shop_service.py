@@ -259,17 +259,6 @@ def get_shop_items(chat_id: int = 0) -> List[Dict[str, any]]:
             'callback_data': 'shop_predict'
         })
 
-    # Кредит из банка чата
-    if constants.credit_enabled:
-        from bot.handlers.game.text_static import CREDIT_SHOP_DESCRIPTION, CREDIT_SHOP_NAME
-        items.append({
-            'name': CREDIT_SHOP_NAME,
-            'short_name': CREDIT_SHOP_NAME,
-            'price': None,
-            'description': CREDIT_SHOP_DESCRIPTION,
-            'callback_data': 'shop_credit'
-        })
-
     # Передать койны
     if constants.transfer_enabled:
         items.append({
@@ -377,6 +366,17 @@ def get_shop_items(chat_id: int = 0) -> List[Dict[str, any]]:
                 f'{DEPOSIT_SHOP_DESCRIPTION} Один вклад на игрока, до {constants.deposit_max_amount} койнов.'
             ),
             'callback_data': 'shop_deposit'
+        })
+
+    # Кредит из банка чата
+    if constants.credit_enabled:
+        from bot.handlers.game.text_static import CREDIT_SHOP_DESCRIPTION, CREDIT_SHOP_NAME
+        items.append({
+            'name': CREDIT_SHOP_NAME,
+            'short_name': CREDIT_SHOP_NAME,
+            'price': None,
+            'description': CREDIT_SHOP_DESCRIPTION,
+            'callback_data': 'shop_credit'
         })
 
     if constants.jail_enabled:

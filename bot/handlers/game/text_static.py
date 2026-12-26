@@ -919,13 +919,13 @@ BANK_INFO_ROULETTE = "\n\n🎰 В резерве казино: {amount} 💰"
 
 # ─── Кредиты ─────────────────────────────────────────────────────────────────
 
-CREDIT_SHOP_NAME = "💸 Кредит"
+CREDIT_SHOP_NAME = "💳 Кредит"
 CREDIT_SHOP_DESCRIPTION = (
     "Взять койны из банка чата под проценты (вдвое выше вклада). Не вернёшь вовремя - штраф, "
     "плашка «должник» и закрытый магазин."
 )
 CREDIT_INTRO = (
-    "💸 <b>Кредит из банка чата</b>\n\n"
+    "💳 <b>Кредит из банка чата</b>\n\n"
     "Тебе сейчас дадут не больше <b>{limit}</b> 🪙 (личный лимит - заработок за 30 дней, "
     "не выше {max_amount}).\n"
     "Долг списывается сам на розыгрыше: из кошелька, потом со вклада. Не хватило - штраф "
@@ -935,17 +935,17 @@ CREDIT_INTRO = (
     "Выбери срок:"
 )
 CREDIT_TERM_BUTTON = "{term} дн."
-CREDIT_SELECT_AMOUNT = "💸 Кредит на {term} дн. Сколько берёшь?"
+CREDIT_SELECT_AMOUNT = "💳 Кредит на {term} дн. Сколько берёшь?"
 CREDIT_AMOUNT_BUTTON = "{amount} 🪙 → вернуть {total}"
 CREDIT_CONFIRM = (
-    "💸 Берёшь <b>{amount}</b> 🪙 на {term} дн.\n"
+    "💳 Берёшь <b>{amount}</b> 🪙 на {term} дн.\n"
     "Вернуть: <b>{total}</b> 🪙 (проценты {interest}), срок - {due}.\n"
     "Проценты платятся целиком, даже если погасить раньше."
 )
 CREDIT_CONFIRM_BUTTON = "✅ Взять"
-CREDIT_TAKEN = "💸 Кредит выдан: {amount} 🪙. Вернуть {total} 🪙, срок - {due}."
+CREDIT_TAKEN = "💳 Кредит выдан: {amount} 🪙. Вернуть {total} 🪙, срок - {due}."
 CREDIT_VIEW = (
-    "💸 <b>Твой кредит</b>\n\n"
+    "💳 <b>Твой кредит</b>\n\n"
     "Осталось вернуть: <b>{left}</b> 🪙 (тело {principal}, проценты {interest}, штраф {penalty})\n"
     "Срок: {due}\n"
     "На руках: {wallet} 🪙"
@@ -964,7 +964,7 @@ CREDIT_EXTEND_CONFIRM = (
 CREDIT_EXTEND_CONFIRM_BUTTON = "✅ Продлить"
 CREDIT_EXTENDED = "⏳ Кредит продлён, новый срок - {due}. Списано {pay} 🪙, осталось вернуть {left} 🪙."
 CREDIT_REPAID = "✅ Кредит погашен: {paid} 🪙 вернулись в банк."
-CREDIT_PARTIAL = "💸 Внесено {paid} 🪙. Осталось вернуть {left} 🪙."
+CREDIT_PARTIAL = "💳 Внесено {paid} 🪙. Осталось вернуть {left} 🪙."
 
 CREDIT_ERROR_DISABLED = "❌ Кредиты отключены в этом чате"
 CREDIT_ERROR_NOT_REGISTERED = "❌ Сначала зарегистрируйся: /pidoreg"
@@ -979,12 +979,12 @@ CREDIT_ERROR_TOO_LATE = "❌ Поздно: продлить можно толь�
 CREDIT_ERROR_GENERIC = "❌ Не получилось"
 # Запреты для должников (alert)
 CREDIT_BLOCK_OPEN = "❌ Пока открыт кредит, это недоступно. Сначала погаси долг."
-CREDIT_BLOCK_OVERDUE = "❌ У тебя просрочка по кредиту. Сначала погаси долг: /pidorshop, «💸 Кредит»."
+CREDIT_BLOCK_OVERDUE = "❌ У тебя просрочка по кредиту. Сначала погаси долг: /pidorshop, «💳 Долг»."
 
-CREDIT_BLOCK_HEADER = "💸 <b>Кредиты:</b>"
+CREDIT_BLOCK_HEADER = "💳 <b>Кредиты:</b>"
 CREDIT_LINE_REMINDER = "⏰ {user}, завтра срок по кредиту: {left} 🪙. Спишется на розыгрыше"
 CREDIT_LINE_REPAID = "✅ {user} закрывает кредит: {paid} 🪙 вернулись в банк"
-CREDIT_LINE_PARTIAL = "💸 {user}: списано {paid} 🪙, долг {left} 🪙"
+CREDIT_LINE_PARTIAL = "💳 {user}: списано {paid} 🪙, долг {left} 🪙"
 CREDIT_LINE_GRACE = "⏳ {user}: койны заперты в разборках, отсрочка до следующего розыгрыша. Долг {left} 🪙"
 CREDIT_LINE_OVERDUE = (
     "🚨 {user} просрочил(а) кредит! Штраф {penalty} 🪙, долг {left} 🪙. Магазин закрыт"
@@ -994,11 +994,14 @@ CREDIT_LINE_PAID_SUFFIX = " (списано {paid} 🪙)"
 CREDIT_LINE_DEBTOR = "💸 должник: {user}, долг {left} 🪙"
 
 CREDIT_DEBTOR_MARK = " 💸 должник"
-BANK_INFO_CREDITS = "\n\n💸 Выдано в кредит: {amount} 💰"
-COINS_PERSONAL_CREDIT = "\n💸 Долг по кредиту: *{amount}*, срок {due}"
+BANK_INFO_CREDITS = "\n\n💳 Выдано в кредит: {amount} 💰"
+COINS_PERSONAL_CREDIT = "\n💳 Долг по кредиту: *{amount}*, срок {due}"
 COINS_PERSONAL_CREDIT_OVERDUE = "\n🚨 Просрочка по кредиту: *{amount}*"
-SHOP_STATUS_CREDIT = "💸 Долг по кредиту {left} 🪙, срок {due}"
-SHOP_STATUS_CREDIT_OVERDUE = "🚨 Просрочка по кредиту: {left} 🪙"
+# Строки сразу под балансом магазина (MarkdownV2): кредитные койны не должны выглядеть своими
+SHOP_BALANCE_CREDIT = "💳 *В долг: {left}* 🪙, вернуть до {due}"
+SHOP_BALANCE_CREDIT_OVERDUE = "🚨 *Просрочка: {left}* 🪙"
+SHOP_BALANCE_NET = "🧾 Без долга: *{net}* 🪙"
+CREDIT_SHOP_DEBT_BUTTON = "💳 Долг · {left} 🪙"
 
 
 # ─── Участковый и тюрьма ─────────────────────────────────────────────────────
