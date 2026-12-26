@@ -141,7 +141,10 @@ def create_shop_keyboard(owner_user_id: int, chat_id: int, active_effects: dict 
         )
 
         # Формируем текст кнопки с индикатором активности
-        if is_active:
+        if item['callback_data'] == 'shop_credit' and active_effects and active_effects.get('credit_debt'):
+            from bot.handlers.game.text_static import CREDIT_SHOP_DEBT_BUTTON
+            button_text = CREDIT_SHOP_DEBT_BUTTON.format(left=active_effects['credit_debt'])
+        elif is_active:
             button_text = f"✅ {item['short_name']} · {item['price']} 🪙"
         elif is_cooldown:
             button_text = f"⏳ {item['short_name']} · {item['price']} 🪙"
@@ -170,9 +173,9 @@ def create_shop_keyboard(owner_user_id: int, chat_id: int, active_effects: dict 
         active_effects and active_effects.get('credit_debt')
         and not any(item['callback_data'] == 'shop_credit' for item in items)
     ):
-        from bot.handlers.game.text_static import CREDIT_SHOP_NAME
+        from bot.handlers.game.text_static import CREDIT_SHOP_DEBT_BUTTON
         buttons.append(InlineKeyboardButton(
-            text=CREDIT_SHOP_NAME,
+            text=CREDIT_SHOP_DEBT_BUTTON.format(left=active_effects['credit_debt']),
             callback_data=format_shop_callback_data('credit', owner_user_id),
         ))
 
@@ -414,11 +417,27 @@ def format_shop_menu_message(balance: int, chat_id: int, user_name: str = None, 
     # Формируем заголовок с балансом и именем пользователя
     balance_str = format_number(balance)
 
+    # Долг стоит сразу под балансом, чтобы кредитные койны не выглядели своими
+    credit_info = ""
+    if active_effects and active_effects.get('credit_debt'):
+        from bot.handlers.game.text_static import (
+            SHOP_BALANCE_CREDIT, SHOP_BALANCE_CREDIT_OVERDUE, SHOP_BALANCE_NET,
+        )
+        debt = active_effects['credit_debt']
+        template = SHOP_BALANCE_CREDIT_OVERDUE if active_effects.get('credit_overdue') else SHOP_BALANCE_CREDIT
+        credit_info = "\n".join([
+            template.format(left=debt, due=escape_markdown2(active_effects.get('credit_due', ''))),
+            SHOP_BALANCE_NET.format(net=escape_markdown2(str(balance - debt))),
+        ]) + "\n"
+
     if user_name:
         user_name_escaped = escape_markdown2(user_name)
-        header = f"🏪 *Магазин пидор\\-койнов*\n👤 Владелец: *{user_name_escaped}*\n\n💰 Баланс: *{balance_str}* 🪙\n\n"
+        header = (
+            f"🏪 *Магазин пидор\\-койнов*\n👤 Владелец: *{user_name_escaped}*\n\n"
+            f"💰 Баланс: *{balance_str}* 🪙\n{credit_info}\n"
+        )
     else:
-        header = f"🏪 *Магазин пидор\\-койнов*\n\n💰 Ваш баланс: *{balance_str}* 🪙\n\n"
+        header = f"🏪 *Магазин пидор\\-койнов*\n\n💰 Ваш баланс: *{balance_str}* 🪙\n{credit_info}\n"
 
     commission_info = (
         f"ℹ️ Комиссия: *{escape_markdown2(str(commission_rate))}%* от цены, "
@@ -442,14 +461,6 @@ def format_shop_menu_message(balance: int, chat_id: int, user_name: str = None, 
             statuses.append(escape_markdown2(SHOP_STATUS_DEPOSIT.format(
                 amount=active_effects['deposit_amount'],
                 matures=active_effects.get('deposit_matures', ''),
-            )))
-
-        if active_effects.get('credit_debt'):
-            from bot.handlers.game.text_static import SHOP_STATUS_CREDIT, SHOP_STATUS_CREDIT_OVERDUE
-            template = SHOP_STATUS_CREDIT_OVERDUE if active_effects.get('credit_overdue') else SHOP_STATUS_CREDIT
-            statuses.append(escape_markdown2(template.format(
-                left=active_effects['credit_debt'],
-                due=active_effects.get('credit_due', ''),
             )))
 
     status_info = ""

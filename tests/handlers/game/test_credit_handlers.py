@@ -26,7 +26,11 @@ from bot.handlers.game.commands import (
     handle_totalizator_creation_text,
 )
 from bot.handlers.game.config import ChatConfig, GameConstants
-from bot.handlers.game.shop_helpers import create_shop_keyboard, parse_shop_callback_data
+from bot.handlers.game.shop_helpers import (
+    create_shop_keyboard,
+    format_shop_menu_message,
+    parse_shop_callback_data,
+)
 from bot.handlers.game.text_static import (
     CREDIT_BLOCK_OPEN,
     CREDIT_BLOCK_OVERDUE,
@@ -349,3 +353,39 @@ async def test_title_changes_are_blocked_when_overdue(mock_update, mocker, handl
     context.bot.set_chat_administrator_custom_title.assert_not_awaited()
     record.assert_not_called()
     clear.assert_not_called()
+
+
+@pytest.mark.parametrize("balance,overdue,debt_line,net_line", [
+    (54, False, "💳 *В долг: 29* 🪙, вернуть до 9 января 2027", "🧾 Без долга: *25* 🪙"),
+    (4, True, "🚨 *Просрочка: 29* 🪙", "🧾 Без долга: *\\-25* 🪙"),
+])
+def test_shop_menu_shows_debt_right_under_balance(balance, overdue, debt_line, net_line):
+    effects = {'credit_debt': 29, 'credit_due': '9 января 2027', 'credit_overdue': overdue}
+    lines = format_shop_menu_message(balance, -1001, "player", effects).split("\n")
+    index = lines.index(f"💰 Баланс: *{balance}* 🪙")
+    assert lines[index + 1:index + 3] == [debt_line, net_line]
+
+
+def test_shop_menu_without_debt_has_no_credit_lines():
+    text = format_shop_menu_message(54, -1001, "player", {})
+    assert "долг" not in text.lower()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_shop_button_shows_debt(monkeypatch, enabled):
+    monkeypatch.setattr(
+        "bot.handlers.game.shop_service.get_config", lambda chat_id: _config(credit_enabled=enabled),
+    )
+    markup = create_shop_keyboard(OWNER, -1001, {'credit_debt': 29})
+    buttons = [button for row in markup.inline_keyboard for button in row]
+    credit = [b.text for b in buttons if b.callback_data == f"shop_credit_{OWNER}"]
+    assert credit == ["💳 Долг · 29 🪙"]
+
+
+def test_credit_button_follows_deposit(monkeypatch):
+    monkeypatch.setattr(
+        "bot.handlers.game.shop_service.get_config",
+        lambda chat_id: _config(credit_enabled=True, deposit_enabled=True),
+    )
+    callbacks = _callbacks(create_shop_keyboard(OWNER, -1001, {}))
+    assert callbacks.index(f"shop_credit_{OWNER}") == callbacks.index(f"shop_deposit_{OWNER}") + 1
