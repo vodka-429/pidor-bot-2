@@ -1017,7 +1017,7 @@ JAIL_OFFICER_EMPTY = "👮 Участкового сейчас нет - назн
 JAIL_PRISONERS_HEADER = "Сидят:"
 JAIL_PRISONERS_EMPTY = "Камера пустая"
 JAIL_PRISONER_LINE = "• {user} - {reason}"
-JAIL_REASON_TEXT = {"duel": "за дуэль", "credit": "за долг"}
+JAIL_REASON_TEXT = {"duel": "за дуэль", "credit": "за долг", "admin": "по распоряжению админа"}
 JAIL_OFFICER_CAN = "Кого посадить (один раз в день):"
 JAIL_OFFICER_DONE = "Сегодня посадка уже была"
 JAIL_OFFICER_NOBODY = "Сажать пока не за что"
@@ -1039,6 +1039,21 @@ JAIL_PRISONER_VIEW = (
 )
 JAIL_PRISONER_HINT_BAIL = "\nДругой игрок может внести за тебя залог: {price} 🪙."
 JAIL_PRISONER_HINT_DEBT = "\nПогасишь долг целиком - выйдешь сразу."
+
+JAIL_ADMIN_BUTTON = "⚖️ Админский арест"
+JAIL_ADMIN_SCREEN = (
+    "⚖️ <b>Админский арест</b>\n"
+    "Отметь от 1 до {max} игроков и жми «Посадить».\n"
+    "Выбрано: {count} из {max}"
+)
+JAIL_ADMIN_NOBODY = "⚖️ <b>Админский арест</b>\nСажать некого - все уже сидят."
+JAIL_ADMIN_CONFIRM_BUTTON = "🚓 Посадить ({count})"
+JAIL_ADMIN_BACK_BUTTON = "⬅️ Участок"
+JAIL_ADMIN_ANNOUNCEMENT = (
+    "🚓 По личному распоряжению {admin} садятся: {names}. "
+    "До конца ближайшего розыгрыша - без магазина, казино и розыгрыша. "
+    "Любой другой игрок может внести залог: {price} 🪙 за каждого."
+)
 
 JAIL_BLOCK_HEADER = "🚓 <b>Участок:</b>"
 JAIL_LINE_SERVED = "🔓 {user} отсидел(а) и выходит"
@@ -1065,5 +1080,12 @@ JAIL_ERRORS = {
     "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
     "payer_jailed": JAIL_BLOCKED,
     "payer_overdue": CREDIT_BLOCK_OVERDUE,
+    "admin_only": "❌ Только для администраторов чата",
+    "admin_not_listed": "❌ Арестовывать тебе не положено",
+    "admin_empty": "❌ Никто не отмечен",
+    "admin_nobody": "❌ Отмеченные уже сидят или вышли из игры",
+    "admin_stale": "❌ Список устарел, открой админский арест заново",
 }
+JAIL_ERROR_ADMIN_COOLDOWN = "❌ Админский арест уже был. Следующий - с {date}"
+JAIL_ERROR_ADMIN_LIMIT = "❌ Не больше {max} за раз"
 JAIL_ERROR_FUNDS = "❌ Не хватает койнов. Залог - {price} 🪙"

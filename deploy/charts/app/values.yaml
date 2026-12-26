@@ -50,6 +50,7 @@ gameConfig:
       credit_enabled: true
       credit_terms: [1, 7, 14]
       jail_enabled: true
+      jail_admin_usernames: [kanst9]
     "-1001392307997":
       random_start_enabled: true
       totalizator_enabled: true
@@ -57,6 +58,8 @@ gameConfig:
       double_chance_price_step: 4
       deposit_enabled: true
       credit_enabled: true
+      jail_enabled: true
+      jail_admin_usernames: [kanst9]
     "-1002189152002":
       reroll_enabled: false
     "-1003671793100":

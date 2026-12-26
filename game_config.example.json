@@ -79,7 +79,10 @@
     "jail_enabled": false,
     "jail_bail_price": 10,
     "jail_debtor_cooldown_days": 7,
-    "jail_max_hours": 72
+    "jail_max_hours": 72,
+    "jail_admin_max_targets": 5,
+    "jail_admin_cooldown_days": 7,
+    "jail_admin_usernames": []
   },
   "chat_overrides": {
     "-1001234567890": {

@@ -96,11 +96,17 @@ class GameConstants:
         Тюрьма и участковый:
             jail_enabled: Включены ли участковый и тюрьма (кнопка «Участок» в /pidorshop).
                 Выключенный флаг сразу освобождает всех и снимает полномочия (по умолчанию: False)
-            jail_bail_price: Залог за посаженного за дуэль, уходит в банк чата (по умолчанию: 10)
+            jail_bail_price: Залог за посаженного за дуэль или админом, уходит в банк чата (по умолчанию: 10)
             jail_debtor_cooldown_days: Одного должника сажают не чаще раза за столько дней
                 (по умолчанию: 7)
             jail_max_hours: Через сколько часов срок истекает, если розыгрышей не было
                 (по умолчанию: 72)
+            jail_admin_max_targets: Сколько игроков админ чата может посадить одним арестом
+                (по умолчанию: 5)
+            jail_admin_cooldown_days: Один админский арест на чат за столько дней
+                (по умолчанию: 7)
+            jail_admin_usernames: Telegram-username (без @), которым доступен админский арест.
+                Остальные кнопку не видят. Пустой список - любой админ чата (по умолчанию: [])
 
         Рулетка (казино, бета):
             roulette_enabled: Включена ли рулетка (команда /roulette, кнопка «Открыть казино»).
@@ -202,6 +208,9 @@ class GameConstants:
     jail_bail_price: int = 10
     jail_debtor_cooldown_days: int = 7
     jail_max_hours: int = 72
+    jail_admin_max_targets: int = 5
+    jail_admin_cooldown_days: int = 7
+    jail_admin_usernames: List[str] = field(default_factory=list)
 
     # Рулетка
     roulette_tables_per_day: int = 1
@@ -494,6 +503,9 @@ def get_config(chat_id: int) -> ChatConfig:
         'jail_bail_price': global_config.defaults.jail_bail_price,
         'jail_debtor_cooldown_days': global_config.defaults.jail_debtor_cooldown_days,
         'jail_max_hours': global_config.defaults.jail_max_hours,
+        'jail_admin_max_targets': global_config.defaults.jail_admin_max_targets,
+        'jail_admin_cooldown_days': global_config.defaults.jail_admin_cooldown_days,
+        'jail_admin_usernames': global_config.defaults.jail_admin_usernames,
     }
 
     # Применяем переопределения для конкретного чата
@@ -508,6 +520,7 @@ def get_config(chat_id: int) -> ChatConfig:
     constants_dict['roulette_chips'] = list(constants_dict['roulette_chips'])
     constants_dict['credit_amounts'] = list(constants_dict['credit_amounts'])
     constants_dict['credit_terms'] = list(constants_dict['credit_terms'])
+    constants_dict['jail_admin_usernames'] = list(constants_dict['jail_admin_usernames'])
 
     # Создаём объект GameConstants с применёнными переопределениями
     constants = GameConstants(**constants_dict)
