@@ -1002,3 +1002,68 @@ SHOP_BALANCE_CREDIT = "💳 *В долг: {left}* 🪙, вернуть до {due
 SHOP_BALANCE_CREDIT_OVERDUE = "🚨 *Просрочка: {left}* 🪙"
 SHOP_BALANCE_NET = "🧾 Без долга: *{net}* 🪙"
 CREDIT_SHOP_DEBT_BUTTON = "💳 Долг · {left} 🪙"
+
+
+# ─── Участковый и тюрьма ─────────────────────────────────────────────────────
+
+JAIL_SHOP_NAME = "🚓 Участок"
+JAIL_SHOP_DESCRIPTION = (
+    "Кто участковый и кто сидит. Участковый - самый активный игрок недели, раз в день он может "
+    "посадить зачинщика дуэли или должника с просрочкой."
+)
+JAIL_SCREEN_HEADER = "🚓 <b>Участок</b>"
+JAIL_OFFICER_LINE = "👮 Участковый: <b>{user}</b>"
+JAIL_OFFICER_EMPTY = "👮 Участкового сейчас нет - назначат на розыгрыше"
+JAIL_PRISONERS_HEADER = "Сидят:"
+JAIL_PRISONERS_EMPTY = "Камера пустая"
+JAIL_PRISONER_LINE = "• {user} - {reason}"
+JAIL_REASON_TEXT = {"duel": "за дуэль", "credit": "за долг"}
+JAIL_OFFICER_CAN = "Кого посадить (один раз в день):"
+JAIL_OFFICER_DONE = "Сегодня посадка уже была"
+JAIL_OFFICER_NOBODY = "Сажать пока не за что"
+JAIL_PUT_BUTTON = "🚓 {user} - {reason}"
+JAIL_BAIL_BUTTON = "💸 Залог за {user} - {price} 🪙"
+JAIL_ANNOUNCEMENT = (
+    "🚓 Участковый {officer} сажает {target} {reason}.\n"
+    "До конца ближайшего розыгрыша - без магазина, казино и розыгрыша."
+)
+JAIL_ANNOUNCEMENT_BAIL = "\nЛюбой другой игрок может внести залог: {price} 🪙."
+JAIL_ANNOUNCEMENT_DEBT = "\nЗалога нет: погасишь долг - выйдешь."
+JAIL_PUT_DONE = "🚓 Посадка оформлена"
+JAIL_BAIL_DONE = "💸 {payer} вносит залог {price} 🪙 за {target} - свободен(на)!"
+JAIL_PRISONER_VIEW = (
+    "🚓 <b>Ты сидишь</b> {reason}.\n"
+    "Срок - до конца ближайшего розыгрыша, не позже {until} МСК.\n"
+    "Баланс: {balance} 🪙\n\n"
+    "Магазин, казино и розыгрыш закрыты. Доступно то, что ниже."
+)
+JAIL_PRISONER_HINT_BAIL = "\nДругой игрок может внести за тебя залог: {price} 🪙."
+JAIL_PRISONER_HINT_DEBT = "\nПогасишь долг целиком - выйдешь сразу."
+
+JAIL_BLOCK_HEADER = "🚓 <b>Участок:</b>"
+JAIL_LINE_SERVED = "🔓 {user} отсидел(а) и выходит"
+JAIL_LINE_OFFICER_REMOVED = "👮 {user} больше не участковый"
+JAIL_LINE_OFFICER_NEW = (
+    "👮 Новый участковый - {user}. Раз в день может посадить: /pidorshop, «🚓 Участок»"
+)
+
+JAIL_BLOCKED = "❌ Ты сидишь - это недоступно. Срок и залог: /pidorshop"
+JAIL_TARGET_JAILED = "❌ Этот игрок сидит и пропускает тот розыгрыш"
+JAIL_TITLE_BLOCKED = "❌ Пока висит статусная плашка, титул не меняется"
+JAIL_OFFICER_NO_DUEL = "❌ Участковый сам на дуэль не вызывает"
+
+JAIL_ERROR_DISABLED = "❌ Участок в этом чате закрыт"
+JAIL_ERRORS = {
+    "feature_disabled": JAIL_ERROR_DISABLED,
+    "not_officer": "❌ Сажать может только действующий участковый",
+    "daily_limit": "❌ Сегодня посадка уже была",
+    "already_jailed": "❌ Уже сидит",
+    "no_reason": "❌ Сажать уже не за что",
+    "released": "❌ Уже на свободе",
+    "self": "❌ За себя залог не вносят",
+    "not_bailable": "❌ Посаженного за долг не выкупить",
+    "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
+    "payer_jailed": JAIL_BLOCKED,
+    "payer_overdue": CREDIT_BLOCK_OVERDUE,
+}
+JAIL_ERROR_FUNDS = "❌ Не хватает койнов. Залог - {price} 🪙"

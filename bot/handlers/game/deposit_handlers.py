@@ -49,6 +49,7 @@ from bot.handlers.game.text_static import (
     DEPOSIT_WITHDRAW_CONFIRM,
     DEPOSIT_WITHDRAW_CONFIRM_BUTTON,
     DEPOSIT_WITHDRAWN,
+    JAIL_BLOCKED,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
 from bot.handlers.game.transfer_service import get_or_create_chat_bank
@@ -106,6 +107,7 @@ def _open_error_text(reason: str, min_amount: Optional[int] = None) -> str:
         "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
         "already_open": DEPOSIT_ERROR_ALREADY_OPEN,
         "credit_open": CREDIT_BLOCK_OPEN,
+        "jailed": JAIL_BLOCKED,
         "bank_empty": DEPOSIT_ERROR_BANK_EMPTY,
         "insufficient_funds": DEPOSIT_ERROR_INSUFFICIENT.format(min_amount=min_amount or 1),
         "rate_too_low": DEPOSIT_ERROR_RATE_TOO_LOW,
@@ -155,9 +157,10 @@ async def handle_shop_deposit_callback(update: Update, context: ECallbackContext
     if not c.deposit_enabled:
         await query.answer(DEPOSIT_ERROR_DISABLED, show_alert=True)
         return
-    from bot.handlers.game.credit_service import get_credit_block
-    if get_credit_block(db, context.game.id, context.tg_user.id) is not None:
-        await query.answer(CREDIT_BLOCK_OPEN, show_alert=True)
+    from bot.handlers.game.credit_service import get_action_block, get_block_text
+    block = get_action_block(db, context.game.id, context.tg_user.id, "open")
+    if block is not None:
+        await query.answer(get_block_text(block), show_alert=True)
         return
 
     rate_bp = rate_to_bp(get_key_rate())

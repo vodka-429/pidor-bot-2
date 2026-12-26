@@ -1,0 +1,764 @@
+"""Участковый и тюрьма: сроки, пул розыгрыша, назначение, посадка, залог, запреты и плашки."""
+import importlib.util
+import os
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from sqlalchemy import text
+from sqlmodel import Session, SQLModel, create_engine, select
+from telegram.constants import ChatMemberStatus
+from telegram.error import TelegramError
+
+from bot.app.models import (
+    ChatBank,
+    CoinCredit,
+    CoinDuel,
+    Game,
+    GamePlayer,
+    DoubleChancePurchase,
+    GamePlayerEffect,
+    GameResult,
+    GiveCoinsClick,
+    JailSentence,
+    OfficerTerm,
+    PidorCoinTransaction,
+    RouletteBet,
+    RouletteTable,
+    TGUser,
+)
+from bot.handlers.game import jail_service
+from bot.handlers.game.coin_service import get_balance
+from bot.handlers.game.config import ChatConfig, GameConstants
+from bot.handlers.game.credit_service import (
+    get_action_block,
+    get_unmarked_debtor_ids,
+    open_credit,
+    repay_credit,
+)
+from bot.handlers.game.deposit_service import open_deposit
+from bot.handlers.game.duel_service import create_duel
+from bot.handlers.game.economy_pilot_service import execute_coin_rain, validate_telegram_title
+from bot.handlers.game.reroll_service import execute_reroll
+from bot.handlers.game.roulette_service import open_table, place_bet
+from bot.handlers.game.selection_service import select_winner_with_effects
+from bot.handlers.game.shop_service import buy_double_chance, buy_immunity, process_purchase
+from bot.handlers.game.telegram_title_service import sync_status_tags
+from bot.handlers.game.toast_service import execute_toast
+from bot.handlers.game.transfer_service import can_transfer, execute_transfer
+
+CHAT_ID = -1001
+YEAR = 2026
+TODAY = date(2026, 6, 17)  # среда
+MONDAY = date(2026, 6, 15)
+NOW = datetime(2026, 6, 17, 9, 0)  # UTC naive
+FAR = datetime(2099, 1, 1)
+DAY_OF_YEAR = TODAY.timetuple().tm_yday
+
+CONFIG_MODULES = (
+    "jail_service", "credit_service", "deposit_service", "duel_service", "transfer_service",
+    "toast_service", "economy_pilot_service", "roulette_service", "reroll_service", "shop_service",
+)
+
+
+@pytest.fixture
+def config(mocker):
+    config = ChatConfig(
+        chat_id=CHAT_ID,
+        constants=GameConstants(
+            jail_enabled=True, credit_enabled=True, deposit_enabled=True, duel_enabled=True,
+            roulette_enabled=True, coin_rain_enabled=True,
+        ),
+    )
+    for module in CONFIG_MODULES:
+        mocker.patch(f"bot.handlers.game.{module}.get_config_by_game_id", return_value=config)
+    mocker.patch("bot.handlers.game.credit_service.get_key_rate", return_value=21.0)
+    mocker.patch("bot.handlers.game.deposit_service.get_key_rate", return_value=21.0)
+    mocker.patch("bot.handlers.game.shop_service.calculate_commission_amount", return_value=1)
+    return config
+
+
+@pytest.fixture
+def db(config):
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        game = Game(chat_id=CHAT_ID)
+        session.add(game)
+        session.commit()
+        players = []
+        for index in range(5):
+            player = TGUser(tg_id=5000 + index, username=f"p{index}", first_name=f"P{index}")
+            session.add(player)
+            session.commit()
+            session.refresh(player)
+            session.add(GamePlayer(game_id=game.id, user_id=player.id, is_active=True))
+            session.add(PidorCoinTransaction(
+                game_id=game.id, user_id=player.id, amount=100, year=YEAR, reason="pidor_win",
+                created_at=datetime(2026, 1, 10),
+            ))
+            players.append(player)
+        session.add(ChatBank(game_id=game.id, balance=500))
+        session.commit()
+        yield SimpleNamespace(session=session, game=game, players=players, config=config)
+
+
+def _sentence(db, player, reason="duel", jailed_on=TODAY, expires_at=FAR, **kwargs):
+    sentence = JailSentence(
+        game_id=db.game.id, user_id=player.id, officer_id=db.players[0].id, reason=reason,
+        jailed_on=jailed_on, created_at=NOW, expires_at=expires_at, **kwargs,
+    )
+    db.session.add(sentence)
+    db.session.commit()
+    db.session.refresh(sentence)
+    return sentence
+
+
+def _officer(db, player, week=MONDAY):
+    term = OfficerTerm(game_id=db.game.id, user_id=player.id, week_start=week, score=1, started_at=NOW)
+    db.session.add(term)
+    db.session.commit()
+    return term
+
+
+def _duel(db, challenger, target, day=DAY_OF_YEAR, status="pending", created_at=NOW, created_day=None):
+    duel = CoinDuel(
+        game_id=db.game.id, challenger_id=challenger.id, target_id=target.id, created_year=YEAR,
+        created_day=created_day or day, year=YEAR, day=day, challenger_stake=2, target_stake=2,
+        status=status, created_at=created_at,
+    )
+    db.session.add(duel)
+    db.session.commit()
+    db.session.refresh(duel)
+    return duel
+
+
+def _overdue(db, player, **kwargs):
+    values = dict(
+        game_id=db.game.id, user_id=player.id, rate_bp=2100, term_days=7, principal=10, interest=1,
+        opened_date=MONDAY, due_on=MONDAY, overdue_since=MONDAY,
+    )
+    values.update(kwargs)
+    credit = CoinCredit(**values)
+    db.session.add(credit)
+    db.session.commit()
+    db.session.refresh(credit)
+    return credit
+
+
+def _wallet(db, player):
+    return get_balance(db.session, db.game.id, player.id)
+
+
+def _bank(db):
+    return db.session.exec(select(ChatBank)).first().balance
+
+
+def _transaction(db, player, reason, created_at, amount=-1):
+    db.session.add(PidorCoinTransaction(
+        game_id=db.game.id, user_id=player.id, amount=amount, year=YEAR, reason=reason,
+        created_at=created_at,
+    ))
+    db.session.commit()
+
+
+# ─── Срок и пул розыгрыша ────────────────────────────────────────────────────
+
+def test_split_and_finish_skip_exactly_one_draw(db):
+    prisoner = db.players[1]
+    sentence = _sentence(db, prisoner)
+
+    draw, excluded = jail_service.split_draw_players(db.session, db.game.id, db.players, NOW)
+    assert prisoner.id not in [p.id for p in draw] and excluded == {prisoner.id}
+
+    served = jail_service.finish_draw(db.session, db.game.id, excluded, YEAR, DAY_OF_YEAR, NOW)
+    db.session.commit()
+
+    assert served == [prisoner.id]
+    db.session.refresh(sentence)
+    assert (sentence.release_reason, sentence.skipped_day) == ("served", DAY_OF_YEAR)
+    draw, excluded = jail_service.split_draw_players(db.session, db.game.id, db.players, NOW)
+    assert prisoner.id in [p.id for p in draw] and excluded == set()
+
+
+def test_jailed_during_draw_pauses_stays_until_next_draw(db):
+    _, excluded = jail_service.split_draw_players(db.session, db.game.id, db.players, NOW)
+    sentence = _sentence(db, db.players[1])
+
+    assert jail_service.finish_draw(db.session, db.game.id, excluded, YEAR, DAY_OF_YEAR, NOW) == []
+    db.session.refresh(sentence)
+    assert sentence.released_at is None
+
+
+def test_sentence_expires_without_draws(db):
+    _sentence(db, db.players[1], expires_at=NOW + timedelta(hours=72))
+    player_id = db.players[1].id
+
+    before = NOW + timedelta(hours=71)
+    after = NOW + timedelta(hours=73)
+    assert jail_service.get_active_sentence(db.session, db.game.id, player_id, before) is not None
+    assert jail_service.get_active_sentence(db.session, db.game.id, player_id, after) is None
+
+
+def test_disabled_flag_frees_everyone(db):
+    _sentence(db, db.players[1])
+    db.config.constants.jail_enabled = False
+
+    assert jail_service.get_active_sentence(db.session, db.game.id, db.players[1].id) is None
+    assert get_action_block(db.session, db.game.id, db.players[1].id, "open") is None
+
+
+def test_all_jailed_play(db):
+    for index, player in enumerate(db.players[:2]):
+        _sentence(db, player, jailed_on=TODAY - timedelta(days=index))
+
+    draw, excluded = jail_service.split_draw_players(db.session, db.game.id, db.players[:2], NOW)
+
+    assert draw == db.players[:2]
+    assert excluded == {p.id for p in db.players[:2]}
+
+
+@pytest.mark.parametrize("played, skipped", [(False, TODAY), (True, TODAY + timedelta(days=1))])
+def test_skipped_draw_depends_on_todays_result(db, played, skipped):
+    prisoner = db.players[1]
+    _sentence(db, prisoner)
+    if played:
+        db.session.add(GameResult(
+            game_id=db.game.id, winner_id=db.players[2].id, year=YEAR, day=DAY_OF_YEAR,
+        ))
+        db.session.commit()
+
+    def _skips(value):
+        return jail_service.is_skipping_day(
+            db.session, db.game.id, prisoner.id, value.year, value.timetuple().tm_yday, TODAY,
+        )
+
+    assert _skips(skipped) is True
+    assert _skips(skipped + timedelta(days=1)) is False
+
+
+def test_skipped_draw_on_new_year(db):
+    _sentence(db, db.players[1])
+    new_year_eve = date(2026, 12, 31)
+    db.session.add(GameResult(game_id=db.game.id, winner_id=db.players[2].id, year=2026, day=365))
+    db.session.commit()
+
+    assert jail_service.is_skipping_day(
+        db.session, db.game.id, db.players[1].id, 2027, 1, new_year_eve,
+    ) is True
+
+
+def test_no_immunity_or_double_chance_for_prisoner(db):
+    buyer, prisoner = db.players[1], db.players[2]
+    _sentence(db, prisoner)
+    db.session.add(GameResult(game_id=db.game.id, winner_id=buyer.id, year=YEAR, day=DAY_OF_YEAR))
+    db.session.commit()
+
+    assert buy_immunity(db.session, db.game.id, buyer.id, prisoner.id, YEAR, TODAY)[1] == "target_jailed"
+    assert buy_double_chance(
+        db.session, db.game.id, buyer.id, prisoner.id, YEAR, TODAY,
+    )[1] == "target_jailed"
+    assert _wallet(db, buyer) == 100
+
+
+def test_reroll_skips_prisoners_and_served(db, mocker):
+    served, sitting = db.players[1], db.players[2]
+    _sentence(
+        db, served, jailed_on=TODAY - timedelta(days=1), released_at=NOW,
+        skipped_year=YEAR, skipped_day=DAY_OF_YEAR,
+    )
+    _sentence(db, sitting)
+    excluded = jail_service.get_reroll_excluded_ids(db.session, db.game.id, YEAR, DAY_OF_YEAR, NOW)
+    assert excluded == {served.id, sitting.id}
+
+    db.session.add(GameResult(
+        game_id=db.game.id, winner_id=db.players[3].id, year=YEAR, day=DAY_OF_YEAR,
+    ))
+    db.session.commit()
+    select_winner = mocker.patch(
+        "bot.handlers.game.selection_service.select_winner_with_effects",
+        return_value=MagicMock(
+            winner=db.players[4], all_protected=False, had_immunity=False,
+        ),
+    )
+    mocker.patch("bot.handlers.game.reroll_service.check_and_award_achievements", return_value=[])
+
+    execute_reroll(
+        db.session, db.game.id, YEAR, DAY_OF_YEAR, db.players[0].id, db.players, TODAY,
+        excluded_ids=excluded,
+    )
+
+    pool = select_winner.call_args.args[2]
+    assert [p.id for p in pool] == [db.players[0].id, db.players[3].id, db.players[4].id]
+
+
+def test_birthday_double_chance_and_protection_do_not_return_prisoner(db):
+    free, prisoner = db.players[0], db.players[1]
+    _sentence(db, prisoner)
+    prisoner.birth_month, prisoner.birth_day = TODAY.month, TODAY.day
+    db.session.add(prisoner)
+    db.session.add(DoubleChancePurchase(
+        game_id=db.game.id, buyer_id=free.id, target_id=prisoner.id, year=YEAR, day=DAY_OF_YEAR,
+    ))
+    for player in db.players[2:]:
+        db.session.add(GamePlayerEffect(
+            game_id=db.game.id, user_id=player.id, immunity_year=YEAR, immunity_day=DAY_OF_YEAR,
+            immunity_buyer_id=player.id,
+        ))
+    db.session.commit()
+    draw, _ = jail_service.split_draw_players(db.session, db.game.id, db.players, NOW)
+
+    for _ in range(30):
+        result = select_winner_with_effects(
+            db.session, db.game.id, draw, TODAY, True, birthday_multiplier=4,
+        )
+        assert result.winner.id == free.id
+        assert result.birthday_players == []
+
+
+# ─── Участковый ──────────────────────────────────────────────────────────────
+
+def test_activity_is_one_point_per_category_per_day(db):
+    player, target = db.players[1], db.players[2]
+    yesterday = datetime(2026, 6, 16, 12, 0)
+    for reason in ("shop_immunity", "shop_prediction", "toast_to_3", "coin_rain"):
+        _transaction(db, player, reason, yesterday)
+    _transaction(db, player, "duel_stake", yesterday)
+    _transaction(db, player, "command_execution", yesterday, amount=1)
+    _transaction(db, player, "command_execution", yesterday, amount=1)
+    _duel(db, player, target, created_at=yesterday)
+    db.session.add(GiveCoinsClick(
+        game_id=db.game.id, user_id=player.id, year=YEAR, day=167, is_winner=False, amount=1,
+        created_at=yesterday,
+    ))
+    table = RouletteTable(game_id=db.game.id, opener_id=target.id, opened_year=YEAR, opened_day=167)
+    db.session.add(table)
+    db.session.commit()
+    db.session.add(RouletteBet(
+        table_id=table.id, user_id=player.id, field="red", amount=2, year=YEAR, created_at=yesterday,
+    ))
+    db.session.commit()
+
+    activity = jail_service.calc_activity(db.session, db.game.id, TODAY)
+
+    # запуск, покупка, дуэль, кнопка, казино; цели дуэли очка нет
+    assert activity == {player.id: (5, 1)}
+
+
+@pytest.mark.parametrize("created_at, counted", [
+    (datetime(2026, 6, 9, 20, 59), False),  # 09.06 23:59 МСК - раньше окна
+    (datetime(2026, 6, 9, 21, 0), True),    # 10.06 00:00 МСК
+    (datetime(2026, 6, 16, 20, 59), True),  # 16.06 23:59 МСК
+    (datetime(2026, 6, 16, 21, 0), False),  # сегодня по МСК
+])
+def test_activity_window_uses_moscow_days(db, created_at, counted):
+    _transaction(db, db.players[1], "shop_immunity", created_at)
+
+    assert bool(jail_service.calc_activity(db.session, db.game.id, TODAY)) is counted
+
+
+def _activity(db, player, *days):
+    for day in days:
+        _transaction(db, player, "shop_immunity", datetime(2026, 6, day, 12, 0))
+
+
+def _rotate(db, today=TODAY, excluded=frozenset()):
+    rotation = jail_service.rotate_officer(db.session, db.game.id, today, excluded, NOW)
+    db.session.commit()
+    return rotation
+
+
+def test_most_active_player_becomes_officer_once_a_week(db):
+    _activity(db, db.players[1], 14, 15, 16)
+    _activity(db, db.players[2], 16)
+
+    assert _rotate(db).officer_id == db.players[1].id
+    assert _rotate(db) is None
+
+
+def test_tie_is_broken_by_active_days(db):
+    _activity(db, db.players[1], 15, 16)
+    _transaction(db, db.players[2], "shop_immunity", datetime(2026, 6, 16, 12, 0))
+    _transaction(db, db.players[2], "command_execution", datetime(2026, 6, 16, 12, 0), amount=1)
+
+    assert _rotate(db).officer_id == db.players[1].id
+
+
+def test_empty_week_has_no_officer(db):
+    assert _rotate(db) is None
+    assert jail_service.get_officer(db.session, db.game.id, NOW) is None
+
+
+def test_no_two_terms_in_a_row(db):
+    _officer(db, db.players[1], week=MONDAY - timedelta(days=7))
+    _activity(db, db.players[1], 14, 15, 16)
+    _activity(db, db.players[2], 16)
+
+    assert _rotate(db).officer_id == db.players[2].id
+
+
+def test_officer_who_lost_powers_is_replaced(db):
+    fired = db.players[1]
+    _officer(db, fired)
+    _activity(db, fired, 14, 15, 16)
+    _activity(db, db.players[2], 16)
+    _overdue(db, fired)
+    assert jail_service.get_officer(db.session, db.game.id, NOW) is None
+
+    rotation = _rotate(db)
+
+    assert (rotation.removed_id, rotation.officer_id) == (fired.id, db.players[2].id)
+
+
+def test_just_released_player_is_not_appointed(db):
+    _activity(db, db.players[1], 16)
+
+    assert _rotate(db, excluded={db.players[1].id}) is None
+
+
+# ─── Посадка ─────────────────────────────────────────────────────────────────
+
+def _jail(db, target, reason="duel", officer=None, today=TODAY):
+    return jail_service.jail_player(
+        db.session, db.game.id, (officer or db.players[0]).id, target.id, reason, today, NOW,
+    )[1]
+
+
+def test_officer_jails_duel_challenger_once_a_day(db):
+    officer, challenger, target, other = db.players[:4]
+    _officer(db, officer)
+    duel = _duel(db, challenger, target)
+    _duel(db, other, officer)
+
+    assert _jail(db, challenger, officer=target) == "not_officer"
+    assert _jail(db, target) == "no_reason"
+    assert _jail(db, challenger) == "success"
+    sentence = db.session.exec(select(JailSentence)).one()
+    assert (sentence.duel_id, sentence.expires_at) == (duel.id, NOW + timedelta(hours=72))
+    assert _jail(db, other) == "daily_limit"
+
+
+def test_one_duel_one_sentence(db):
+    officer, challenger, target = db.players[:3]
+    _officer(db, officer)
+    duel = _duel(db, challenger, target)
+    _sentence(db, challenger, jailed_on=TODAY - timedelta(days=1), released_at=NOW, duel_id=duel.id)
+
+    assert _jail(db, challenger) == "no_reason"
+
+
+@pytest.mark.parametrize("status, day", [
+    ("resolved", DAY_OF_YEAR), ("cancelled", DAY_OF_YEAR), ("pending", DAY_OF_YEAR - 1),
+])
+def test_finished_or_past_duel_is_no_reason(db, status, day):
+    _officer(db, db.players[0])
+    _duel(db, db.players[1], db.players[2], day=day, status=status)
+
+    assert _jail(db, db.players[1]) == "no_reason"
+
+
+@pytest.mark.parametrize("days_ago, expected", [(6, "no_reason"), (7, "success")])
+def test_debtor_cooldown(db, days_ago, expected):
+    debtor = db.players[1]
+    _officer(db, db.players[0])
+    _overdue(db, debtor)
+    _sentence(
+        db, debtor, reason="credit", jailed_on=TODAY - timedelta(days=days_ago), released_at=NOW,
+    )
+
+    assert _jail(db, debtor, "credit") == expected
+
+
+def test_only_overdue_and_not_frozen_debtor_can_be_jailed(db):
+    _officer(db, db.players[0])
+    _overdue(db, db.players[1], overdue_since=None)
+    _overdue(db, db.players[2], frozen_on=MONDAY)
+
+    assert _jail(db, db.players[1], "credit") == "no_reason"
+    assert _jail(db, db.players[2], "credit") == "no_reason"
+
+
+def test_expired_unreleased_sentence_does_not_block_new_one(db):
+    officer, challenger, target = db.players[:3]
+    _officer(db, officer)
+    _duel(db, challenger, target)
+    old = _sentence(
+        db, challenger, jailed_on=TODAY - timedelta(days=5), expires_at=NOW - timedelta(hours=1),
+    )
+
+    assert _jail(db, challenger) == "success"
+    db.session.refresh(old)
+    assert old.release_reason == "expired"
+
+
+# ─── Залог и выход ───────────────────────────────────────────────────────────
+
+def _bail(db, sentence, payer):
+    return jail_service.pay_bail(db.session, db.game.id, sentence.id, payer.id, YEAR, NOW)[1]
+
+
+def test_bail_moves_coins_to_bank_once(db):
+    prisoner, payer = db.players[1], db.players[2]
+    sentence = _sentence(db, prisoner)
+
+    assert _bail(db, sentence, prisoner) == "self"
+    assert _bail(db, sentence, payer) == "success"
+    assert _bail(db, sentence, payer) == "released"
+
+    assert (_wallet(db, payer), _wallet(db, prisoner), _bank(db)) == (90, 100, 510)
+    db.session.refresh(sentence)
+    assert (sentence.release_reason, sentence.bail_payer_id, sentence.bail_amount) == (
+        "bail", payer.id, 10,
+    )
+
+
+def test_bail_restrictions(db):
+    debtor_prisoner, jailed_payer, overdue_payer, poor = db.players[1:5]
+    credit_sentence = _sentence(db, debtor_prisoner, reason="credit")
+    assert _bail(db, credit_sentence, poor) == "not_bailable"
+
+    sentence = _sentence(db, jailed_payer, jailed_on=TODAY - timedelta(days=1))
+    other = _sentence(db, db.players[0], jailed_on=TODAY - timedelta(days=2))
+    assert _bail(db, other, jailed_payer) == "payer_jailed"
+    _overdue(db, overdue_payer)
+    assert _bail(db, sentence, overdue_payer) == "payer_overdue"
+    _transaction(db, poor, "seed", NOW, amount=-95)
+    assert _bail(db, sentence, poor) == "insufficient_funds"
+    assert _bank(db) == 500
+
+
+def test_full_repayment_frees_the_debtor(db):
+    debtor = db.players[1]
+    _overdue(db, debtor)
+    sentence = _sentence(db, debtor, reason="credit")
+
+    assert repay_credit(db.session, db.game.id, debtor.id, TODAY)[1] == "repaid"
+
+    db.session.refresh(sentence)
+    assert sentence.release_reason == "repaid"
+
+
+# ─── Запреты ─────────────────────────────────────────────────────────────────
+
+def _call(db, action):
+    s, gid = db.session, db.game.id
+    me, other = db.players[1], db.players[2]
+    actions = {
+        "purchase": lambda: process_purchase(s, gid, me.id, 3, YEAR, "shop_prediction")[1],
+        "immunity": lambda: buy_immunity(s, gid, me.id, me.id, YEAR, TODAY)[1],
+        "double": lambda: buy_double_chance(s, gid, me.id, me.id, YEAR, TODAY)[1],
+        "duel": lambda: create_duel(s, gid, me.id, other.id, 2, TODAY)[1],
+        "roulette_open": lambda: open_table(s, gid, me.id, TODAY)[1],
+        "roulette_bet": lambda: place_bet(s, gid, me.id, 1, "red", TODAY)[1],
+        "transfer": lambda: can_transfer(s, gid, me.id, YEAR, DAY_OF_YEAR)[1],
+        "deposit": lambda: open_deposit(s, gid, me.id, 50, 7, TODAY)[1],
+        "rain": lambda: execute_coin_rain(s, gid, me.id, db.players, YEAR, DAY_OF_YEAR)[1],
+        "credit": lambda: open_credit(s, gid, me.id, 10, 7, TODAY)[1],
+    }
+    return actions[action]()
+
+
+@pytest.mark.parametrize("action", [
+    "purchase", "immunity", "double", "duel", "roulette_open", "roulette_bet", "transfer",
+    "deposit", "rain", "credit",
+])
+def test_prisoner_is_blocked(db, action):
+    _sentence(db, db.players[1])
+
+    assert _call(db, action) == "jailed"
+    assert _wallet(db, db.players[1]) == 100
+
+
+@pytest.mark.parametrize("action", ["transfer", "toast", "reroll"])
+def test_prisoner_cannot_execute(db, action):
+    me, other = db.players[1], db.players[2]
+    _sentence(db, me)
+    calls = {
+        "transfer": lambda: execute_transfer(db.session, db.game.id, me.id, other.id, 10, YEAR, DAY_OF_YEAR),
+        "toast": lambda: execute_toast(db.session, db.game.id, me.id, other.id, YEAR),
+        "reroll": lambda: execute_reroll(
+            db.session, db.game.id, YEAR, DAY_OF_YEAR, me.id, db.players, TODAY,
+        ),
+    }
+
+    with pytest.raises(ValueError, match="jailed"):
+        calls[action]()
+
+
+def test_allowed_without_flag(db):
+    _sentence(db, db.players[1])
+    db.config.constants.jail_enabled = False
+
+    assert _call(db, "purchase") == "success"
+
+
+def test_officer_cannot_challenge_but_can_be_challenged(db):
+    officer = db.players[1]
+    _officer(db, officer)
+    _transaction(db, officer, "seed", NOW, amount=100)
+
+    assert create_duel(db.session, db.game.id, officer.id, db.players[2].id, 2, TODAY)[1] == "officer"
+    assert create_duel(db.session, db.game.id, db.players[3].id, officer.id, 2, TODAY)[1] == "success"
+
+
+@pytest.mark.parametrize("title", ["зек", "Участковый", "должник"])
+def test_status_titles_are_reserved(title):
+    with pytest.raises(ValueError, match="reserved"):
+        validate_telegram_title(title)
+
+
+# ─── Плашки ──────────────────────────────────────────────────────────────────
+
+class _Chat:
+    """Бот, который помнит тег участника."""
+
+    def __init__(self, tag="", status=ChatMemberStatus.MEMBER):
+        self.tag = tag
+        self.status = status
+        self.bot = MagicMock()
+        self.bot.id = 999
+        self.bot.get_chat_member = AsyncMock(side_effect=self._member)
+        self.bot.set_chat_member_tag = AsyncMock(side_effect=self._set)
+
+    async def _member(self, chat_id, user_id):
+        if user_id == self.bot.id:
+            return SimpleNamespace(can_manage_tags=True)
+        return SimpleNamespace(status=self.status, tag=self.tag, custom_title=self.tag, can_be_edited=False)
+
+    async def _set(self, chat_id, user_id, tag):
+        self.tag = tag
+
+
+async def _sync(db, chat, player):
+    await sync_status_tags(chat.bot, CHAT_ID, db.session, db.game.id, user_id=player.id)
+
+
+def _link(db, player):
+    link = db.session.exec(select(GamePlayer).where(GamePlayer.user_id == player.id)).one()
+    db.session.refresh(link)
+    return link
+
+
+@pytest.mark.asyncio
+async def test_tag_priority_keeps_the_original_tag(db):
+    player = db.players[1]
+    chat = _Chat(tag="Старый")
+    credit = _overdue(db, player)
+    await _sync(db, chat, player)
+    assert chat.tag == "должник"
+
+    sentence = _sentence(db, player, reason="credit")
+    await _sync(db, chat, player)
+    assert chat.tag == "зек"
+    assert get_unmarked_debtor_ids(db.session, db.game.id) == {player.id}
+
+    sentence.released_at = NOW
+    db.session.add(sentence)
+    db.session.commit()
+    await _sync(db, chat, player)
+    assert chat.tag == "должник"
+
+    credit.status = "repaid"
+    db.session.add(credit)
+    db.session.commit()
+    await _sync(db, chat, player)
+    assert chat.tag == "Старый"
+    link = _link(db, player)
+    assert (link.status_tag, link.status_tag_previous) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_officer_tag_returns_bought_title_when_flag_is_off(db):
+    officer = db.players[1]
+    link = _link(db, officer)
+    link.telegram_title = "Барон"
+    db.session.add(link)
+    db.session.commit()
+    _officer(db, officer)
+    chat = _Chat(tag="Барон")
+
+    await sync_status_tags(chat.bot, CHAT_ID, db.session, db.game.id)
+    assert chat.tag == "участковый"
+
+    db.config.constants.jail_enabled = False
+    await sync_status_tags(chat.bot, CHAT_ID, db.session, db.game.id)
+    assert chat.tag == "Барон"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR])
+async def test_owner_and_uneditable_admin_get_no_tag(db, status):
+    player = db.players[1]
+    _sentence(db, player)
+    chat = _Chat(status=status)
+
+    await _sync(db, chat, player)
+
+    chat.bot.set_chat_member_tag.assert_not_awaited()
+    chat.bot.set_chat_administrator_custom_title.assert_not_called()
+    assert _link(db, player).status_tag_visible is False
+
+
+@pytest.mark.asyncio
+async def test_failed_tag_is_retried(db):
+    player = db.players[1]
+    _sentence(db, player)
+    chat = _Chat()
+    chat.bot.set_chat_member_tag.side_effect = TelegramError("nope")
+    await _sync(db, chat, player)
+    assert _link(db, player).status_tag is None
+
+    chat.bot.set_chat_member_tag.side_effect = chat._set
+    await _sync(db, chat, player)
+    assert chat.tag == "зек"
+
+
+@pytest.mark.asyncio
+async def test_inactive_debtor_loses_stale_jail_tag(db):
+    player = db.players[1]
+    _overdue(db, player)
+    link = _link(db, player)
+    link.is_active = False
+    link.status_tag = "зек"
+    link.status_tag_visible = True
+    link.status_tag_previous = "Старый"
+    db.session.add(link)
+    db.session.commit()
+    chat = _Chat(tag="зек")
+
+    await _sync(db, chat, player)
+
+    assert chat.tag == "Старый"
+    link = _link(db, player)
+    assert (link.status_tag, link.status_tag_visible) == (None, False)
+
+    link.is_active = True
+    db.session.add(link)
+    db.session.commit()
+    await _sync(db, chat, player)
+    assert chat.tag == "должник"
+    assert _link(db, player).status_tag_previous == "Старый"
+
+
+# ─── Миграция ────────────────────────────────────────────────────────────────
+
+def test_migration_transfers_debtor_tags(db):
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "migrations", "versions", "x9y0z1a2b3c4_add_jail.py",
+    )
+    spec = importlib.util.spec_from_file_location("jail_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    tagged, clean = db.players[1], db.players[2]
+    _overdue(db, tagged, tag_applied=True, tag_visible=True, previous_tag="Старый")
+    _overdue(db, clean)
+
+    db.session.connection().execute(text(migration.TRANSFER_DEBTOR_TAGS_SQL))
+    db.session.commit()
+
+    link = _link(db, tagged)
+    assert (link.status_tag, link.status_tag_visible, link.status_tag_previous) == (
+        "должник", True, "Старый",
+    )
+    assert _link(db, clean).status_tag is None

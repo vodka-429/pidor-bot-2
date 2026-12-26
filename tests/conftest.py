@@ -121,7 +121,7 @@ def mock_achievement_user_relationship(mock_context):
 def mock_membership_checks(request, mocker, mock_context):
     """Автоматически мокирует get_active_players и get_deactivated_player_ids для всех тестов,
     кроме test_membership_service. get_active_players возвращает mock_context.game.players."""
-    if any(name in request.node.nodeid for name in ['test_membership_service', 'test_draw_schedule']):
+    if any(name in request.node.nodeid for name in ['test_membership_service', 'test_draw_schedule', 'test_jail']):
         return
     mocker.patch(
         'bot.handlers.game.commands.get_active_players',
@@ -134,7 +134,9 @@ def mock_membership_checks(request, mocker, mock_context):
 def mock_shop_effects(request, mocker):
     """Автоматически мокирует get_or_create_player_effects для всех тестов, кроме test_shop_service.py и test_shop_integration.py и test_game_effects_service.py"""
     # Пропускаем автоматический мок для тестов, которые тестируют эту функцию или требуют кастомных моков
-    skip_tests = ['test_shop_service', 'test_shop_integration', 'test_game_effects_service', 'test_draw_schedule']
+    skip_tests = [
+        'test_shop_service', 'test_shop_integration', 'test_game_effects_service', 'test_draw_schedule', 'test_jail',
+    ]
     if any(test_name in request.node.nodeid for test_name in skip_tests):
         return None
 
@@ -154,7 +156,7 @@ def mock_credit_lookups(request, mocker):
     Многие тесты мокают db.exec, а MagicMock истинный: без этого игрок выглядел бы должником.
     Во всех тестах, кроме тестов кредитов, кредитов нет.
     """
-    if any(name in request.node.nodeid for name in ['test_credit_service', 'test_credit_handlers', 'test_debtor_tags']):
+    if any(name in request.node.nodeid for name in ['test_credit_service', 'test_credit_handlers', 'test_debtor_tags', 'test_jail']):
         return
     service = 'bot.handlers.game.credit_service'
     mocker.patch(f'{service}.get_credit_block', return_value=None)
@@ -163,5 +165,18 @@ def mock_credit_lookups(request, mocker):
     mocker.patch(f'{service}.get_unmarked_debtor_ids', return_value=set())
     mocker.patch(f'{service}.settle_credits', return_value=[])
     mocker.patch(f'{service}.format_credits_block', return_value="")
-    mocker.patch('bot.handlers.game.telegram_title_service.sync_debtor_tags', new_callable=AsyncMock)
+    mocker.patch('bot.handlers.game.telegram_title_service.sync_status_tags', new_callable=AsyncMock)
     mocker.patch('bot.handlers.game.coin_service.get_open_credit_debts', return_value={})
+
+
+@pytest.fixture(autouse=True)
+def mock_jail_lookups(request, mocker):
+    """
+    Как и с кредитами: MagicMock-сессия выглядела бы действующим сроком.
+    Во всех тестах, кроме тестов участка, никто не сидит и участкового нет.
+    """
+    if 'test_jail' in request.node.nodeid:
+        return
+    service = 'bot.handlers.game.jail_service'
+    mocker.patch(f'{service}.get_active_sentence', return_value=None)
+    mocker.patch(f'{service}.get_officer', return_value=None)

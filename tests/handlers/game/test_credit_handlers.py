@@ -155,7 +155,7 @@ async def test_repay_removes_tag_only_when_fully_paid(mock_update, handler_conte
         principal=50, principal_paid=40, interest=5, interest_paid=0, penalty=0, penalty_paid=0,
     )
     mocker.patch.object(credit_handlers, "repay_credit", return_value=(True, reason, credit, 40))
-    sync = mocker.patch.object(credit_handlers, "sync_debtor_tags", new_callable=AsyncMock)
+    sync = mocker.patch.object(credit_handlers, "sync_status_tags", new_callable=AsyncMock)
     query = _update(mock_update, f"shop_credit_r_{OWNER}")
 
     await credit_handlers.handle_shop_credit_repay_callback(mock_update, handler_context)

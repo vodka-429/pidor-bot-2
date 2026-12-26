@@ -13,6 +13,7 @@ from bot.app.models import (
     CoinRainPurchase,
     Game,
     GamePlayer,
+    STATUS_TAGS,
     TGUser,
 )
 from bot.handlers.game.coin_service import add_coins
@@ -128,6 +129,8 @@ def validate_telegram_title(value: str) -> str:
         raise ValueError("too_long")
     if _contains_emoji(title):
         raise ValueError("emoji")
+    if title.lower() in STATUS_TAGS:
+        raise ValueError("reserved")
     return title
 
 
@@ -208,9 +211,10 @@ def execute_coin_rain(
     # Serialise all rain purchases for one chat before checking both limits.
     db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
 
-    from bot.handlers.game.credit_service import get_credit_block
-    if get_credit_block(db_session, game_id, buyer_id) is not None:
-        return False, "credit_open", [], 0
+    from bot.handlers.game.credit_service import get_action_block
+    block = get_action_block(db_session, game_id, buyer_id, "open")
+    if block is not None:
+        return False, block, [], 0
 
     buyer_purchase = db_session.exec(
         select(CoinRainPurchase).where(
