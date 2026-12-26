@@ -1,4 +1,5 @@
 """Участок в магазине, посадка и залог кнопками, экран зека, участок в /pidor."""
+import json
 import re
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -6,21 +7,31 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
+from telegram.error import TelegramError
 
 from bot.app.models import (
     ChatBank,
     CoinDuel,
     Game,
     GamePlayer,
+    GamePlayerEffect,
+    GameResult,
     JailSentence,
+    KVItem,
     OfficerTerm,
     PidorCoinTransaction,
     TGUser,
+    Totalizator,
 )
-from bot.handlers.game import jail_handlers
+from bot.handlers.game import commands, economy_pilot_handlers, jail_handlers
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.shop_helpers import parse_shop_callback_data
-from bot.handlers.game.text_static import JAIL_ERRORS, SHOP_ERROR_NOT_YOUR_SHOP
+from bot.handlers.game.text_static import (
+    JAIL_BLOCKED,
+    JAIL_ERRORS,
+    JAIL_TITLE_BLOCKED,
+    SHOP_ERROR_NOT_YOUR_SHOP,
+)
 
 CHAT_ID = -1001
 NOW = datetime(2026, 6, 17, 12, 0)
@@ -148,74 +159,240 @@ def test_prisoner_view_replaces_shop(jail):
     assert _callbacks(markup) == [f"shop_bank_{challenger.tg_id}", f"shop_jail_{challenger.tg_id}"]
 
 
-@pytest.mark.asyncio
-async def test_draw_excludes_prisoner_and_releases_him(mock_update, mock_context, mocker):
-    from bot.handlers.game.commands import pidor_cmd
-
+@pytest.fixture
+def draw(mock_update, mock_context, mocker):
+    """/pidor на настоящей БД: draw.setup(n) регистрирует игроков, players[1] сидит."""
     engine = create_engine("sqlite://")
     SQLModel.metadata.create_all(engine)
     config = ChatConfig(chat_id=CHAT_ID, constants=GameConstants(jail_enabled=True))
+    for module in ("jail_service", "credit_service", "achievement_service"):
+        mocker.patch(
+            f"bot.handlers.game.{module}.get_config_by_game_id", return_value=config, create=True,
+        )
+    mocker.patch("bot.handlers.game.commands.get_config", return_value=config)
+    mocker.patch("bot.handlers.game.commands.current_datetime", return_value=NOW)
+    mocker.patch("bot.handlers.game.commands.get_missed_days_count", return_value=0)
+    mocker.patch("bot.handlers.game.changelog_service.send_current_changelog", new_callable=AsyncMock)
+    mocker.patch("bot.handlers.game.game_effects_service.reset_double_chance")
+    mocker.patch("bot.handlers.game.prediction_service.process_predictions", return_value=[])
+    mocker.patch("bot.handlers.game.prediction_service.award_correct_predictions")
+    mocker.patch("bot.handlers.game.roulette_service.spin_open_table", return_value=None)
+    mocker.patch("bot.handlers.game.deposit_service.settle_matured_deposits", return_value=[])
+    mocker.patch("bot.handlers.game.achievement_service.check_and_award_achievements", return_value=[])
+    mocker.patch("bot.handlers.game.achievement_service.is_first_game_of_month", return_value=False)
+    mocker.patch(
+        "bot.handlers.game.economy_pilot_service.get_custom_victory_message", return_value="победа",
+    )
+    mocker.patch("bot.handlers.game.telegram_title_service.sync_status_tags", new_callable=AsyncMock)
+    send_result = mocker.patch(
+        "bot.handlers.game.commands.send_result_with_reroll_button", new_callable=AsyncMock,
+    )
+    mocker.patch("asyncio.sleep", new_callable=AsyncMock)
+
     with Session(engine) as session:
         game = Game(chat_id=CHAT_ID)
         session.add(game)
         session.commit()
-        players = [TGUser(tg_id=7000 + i, username=f"d{i}", first_name=f"D{i}") for i in range(3)]
-        for player in players:
-            session.add(player)
+        players = []
+
+        def setup(count):
+            for index in range(count):
+                player = TGUser(tg_id=7000 + index, username=f"d{index}", first_name=f"D{index}")
+                session.add(player)
+                session.commit()
+                session.refresh(player)
+                session.add(GamePlayer(game_id=game.id, user_id=player.id, is_active=True))
+                players.append(player)
+            session.add(JailSentence(
+                game_id=game.id, user_id=players[1].id, officer_id=players[0].id, reason="duel",
+                jailed_on=date(2026, 6, 17), expires_at=datetime.utcnow() + timedelta(hours=1),
+            ))
             session.commit()
-            session.refresh(player)
-            session.add(GamePlayer(game_id=game.id, user_id=player.id, is_active=True))
-        session.add(JailSentence(
-            game_id=game.id, user_id=players[1].id, officer_id=players[0].id, reason="duel",
-            jailed_on=date(2026, 6, 17), expires_at=datetime.utcnow() + timedelta(hours=1),
+
+        async def run():
+            from bot.handlers.game.commands import pidor_cmd
+
+            mock_context.db_session = session
+            mock_context.tg_user = players[0]
+            mock_update.effective_chat.id = CHAT_ID
+            await pidor_cmd(mock_update, mock_context)
+
+        yield SimpleNamespace(
+            session=session, game=game, players=players, config=config, setup=setup, run=run,
+            send_result=send_result,
+        )
+
+
+def _selection(winner):
+    return MagicMock(
+        winner=winner, all_protected=False, had_immunity=False,
+        had_double_chance=False, had_birthday_bonus=False, birthday_players=[],
+    )
+
+
+@pytest.mark.asyncio
+async def test_draw_excludes_prisoner_and_releases_him(draw, mocker):
+    draw.setup(3)
+    select_winner = mocker.patch(
+        "bot.handlers.game.selection_service.select_winner_with_effects",
+        return_value=_selection(draw.players[2]),
+    )
+
+    await draw.run()
+
+    assert [p.id for p in select_winner.call_args.args[2]] == [draw.players[0].id, draw.players[2].id]
+    assert draw.session.exec(select(JailSentence)).one().release_reason == "served"
+    assert "отсидел" in draw.send_result.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_swap_counts_prisoner_in_threshold_and_pair(draw, mocker):
+    draw.setup(11)
+    draw.config.constants.coin_swap_enabled = True
+    poor, rich = draw.players[0], draw.players[1]
+    amounts = [1, 1000] + [100] * 9
+    for player, amount in zip(draw.players, amounts):
+        draw.session.add(PidorCoinTransaction(
+            game_id=draw.game.id, user_id=player.id, amount=amount, year=2026, reason="seed",
         ))
-        session.commit()
+    draw.session.commit()
+    mocker.patch(
+        "bot.handlers.game.selection_service.select_winner_with_effects",
+        return_value=_selection(poor),
+    )
 
-        for module in ("jail_service", "credit_service", "achievement_service"):
-            mocker.patch(
-                f"bot.handlers.game.{module}.get_config_by_game_id", return_value=config, create=True,
-            )
-        mocker.patch("bot.handlers.game.commands.get_config", return_value=config)
-        mocker.patch("bot.handlers.game.commands.current_datetime", return_value=NOW)
-        mocker.patch("bot.handlers.game.commands.get_missed_days_count", return_value=0)
-        mocker.patch(
-            "bot.handlers.game.changelog_service.send_current_changelog", new_callable=AsyncMock,
-        )
-        select_winner = mocker.patch(
-            "bot.handlers.game.selection_service.select_winner_with_effects",
-            return_value=MagicMock(
-                winner=players[2], all_protected=False, had_immunity=False,
-                had_double_chance=False, had_birthday_bonus=False, birthday_players=[],
-            ),
-        )
-        mocker.patch("bot.handlers.game.game_effects_service.reset_double_chance")
-        mocker.patch("bot.handlers.game.prediction_service.process_predictions", return_value=[])
-        mocker.patch("bot.handlers.game.prediction_service.award_correct_predictions")
-        mocker.patch("bot.handlers.game.roulette_service.spin_open_table", return_value=None)
-        mocker.patch("bot.handlers.game.deposit_service.settle_matured_deposits", return_value=[])
-        mocker.patch(
-            "bot.handlers.game.achievement_service.check_and_award_achievements", return_value=[],
-        )
-        mocker.patch(
-            "bot.handlers.game.achievement_service.is_first_game_of_month", return_value=False,
-        )
-        mocker.patch(
-            "bot.handlers.game.economy_pilot_service.get_custom_victory_message",
-            return_value="победа",
-        )
-        mocker.patch(
-            "bot.handlers.game.telegram_title_service.sync_status_tags", new_callable=AsyncMock,
-        )
-        send_result = mocker.patch(
-            "bot.handlers.game.commands.send_result_with_reroll_button", new_callable=AsyncMock,
-        )
-        mocker.patch("asyncio.sleep", new_callable=AsyncMock)
-        mock_context.db_session = session
-        mock_context.tg_user = players[0]
-        mock_update.effective_chat.id = CHAT_ID
+    await draw.run()
 
-        await pidor_cmd(mock_update, mock_context)
+    moved = {
+        t.reason: (t.user_id, t.amount)
+        for t in draw.session.exec(select(PidorCoinTransaction)).all()
+        if t.reason.startswith("coin_swap")
+    }
+    assert moved == {"coin_swap_receive": (poor.id, 999), "coin_swap_give": (rich.id, -999)}
 
-        assert [p.id for p in select_winner.call_args.args[2]] == [players[0].id, players[2].id]
-        assert session.exec(select(JailSentence)).one().release_reason == "served"
-        assert "отсидел" in send_result.call_args.args[2]
+
+@pytest.mark.asyncio
+async def test_all_protected_keeps_the_sentence(draw):
+    draw.setup(3)
+    for player in (draw.players[0], draw.players[2]):
+        draw.session.add(GamePlayerEffect(
+            game_id=draw.game.id, user_id=player.id, immunity_year=2026, immunity_day=168,
+            immunity_buyer_id=player.id,
+        ))
+    draw.session.commit()
+
+    await draw.run()
+
+    draw.send_result.assert_not_awaited()
+    sentence = draw.session.exec(select(JailSentence)).one()
+    assert (sentence.released_at, sentence.skipped_day) == (None, None)
+    assert draw.session.exec(select(GameResult)).all() == []
+
+
+# ─── Запреты в хендлерах ─────────────────────────────────────────────────────
+
+def _jail_second(jail):
+    jail.session.add(JailSentence(
+        game_id=jail.game.id, user_id=jail.players[1].id, officer_id=jail.players[0].id,
+        reason="duel", jailed_on=date(2026, 6, 17), expires_at=FAR,
+    ))
+    jail.session.commit()
+    return jail.players[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler_name, data", [
+    ("handle_tot_create_callback", "tot_create_{owner}"),
+    ("handle_tot_bet_callback", "tot_bet_{tot}_yes"),
+    ("handle_shop_toast_callback", "shop_toast_{owner}"),
+    ("handle_shop_toast_select_callback", "shop_toast_select_{receiver}_{owner}"),
+])
+async def test_totalizator_and_toast_buttons_are_blocked(jail, mocker, handler_name, data):
+    mocker.patch.object(commands, "current_datetime", return_value=NOW)
+    prisoner = _jail_second(jail)
+    tot = Totalizator(
+        game_id=jail.game.id, creator_id=jail.players[0].id, title="Спор", stake=5,
+        deadline_year=2099, deadline_day=1,
+    )
+    jail.session.add(tot)
+    jail.session.commit()
+
+    query, send = await _press(
+        getattr(commands, handler_name), jail,
+        data.format(owner=prisoner.tg_id, tot=tot.id, receiver=jail.players[2].id), prisoner,
+    )
+
+    query.answer.assert_awaited_once_with(JAIL_BLOCKED, show_alert=True)
+    query.edit_message_text.assert_not_awaited()
+    assert len(jail.session.exec(select(PidorCoinTransaction)).all()) == 3
+
+
+@pytest.mark.asyncio
+async def test_totalizator_text_input_is_blocked(jail):
+    prisoner = _jail_second(jail)
+    jail.session.add(KVItem(
+        chat_id=CHAT_ID, key=f"tot_create_{prisoner.tg_id}",
+        value=commands._serialize_totalizator_creation_state(42),
+    ))
+    jail.session.commit()
+    message = SimpleNamespace(
+        text="15 31.12.2099 Спор",
+        reply_to_message=SimpleNamespace(message_id=42),
+        reply_text=AsyncMock(),
+    )
+    update = SimpleNamespace(message=message, effective_chat=SimpleNamespace(id=CHAT_ID))
+    context = SimpleNamespace(db_session=jail.session, game=jail.game, tg_user=prisoner, bot=MagicMock())
+
+    await commands.handle_totalizator_creation_text.__wrapped__(update, context)
+
+    message.reply_text.assert_awaited_once_with(JAIL_BLOCKED)
+    assert jail.session.exec(select(Totalizator)).all() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler_name, data, draft_kind", [
+    ("handle_shop_title_clear_callback", "shop_title_clear_{owner}", None),
+    ("handle_shop_title_confirm_callback", "shop_title_confirm_{owner}", "telegram_title_confirm"),
+    ("handle_shop_title_verify_callback", "shop_title_verify_{owner}", "telegram_title_verify"),
+])
+async def test_title_changes_are_blocked(jail, mocker, handler_name, data, draft_kind):
+    prisoner = _jail_second(jail)
+    draft = SimpleNamespace(value=json.dumps({"kind": draft_kind, "title": "Барон"}))
+    mocker.patch.object(economy_pilot_handlers, "_get_draft", return_value=draft)
+    record = mocker.patch.object(economy_pilot_handlers, "record_telegram_title_purchase")
+    clear = mocker.patch.object(economy_pilot_handlers, "clear_recorded_telegram_title")
+    apply = mocker.patch.object(economy_pilot_handlers, "_apply_title", new_callable=AsyncMock)
+
+    query, _ = await _press(
+        getattr(economy_pilot_handlers, handler_name), jail,
+        data.format(owner=prisoner.tg_id), prisoner,
+    )
+
+    query.answer.assert_awaited_once_with(JAIL_TITLE_BLOCKED, show_alert=True)
+    apply.assert_not_awaited()
+    record.assert_not_called()
+    clear.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_telegram_failures_do_not_lose_announcement_and_tag(jail):
+    officer, challenger, _ = jail.players
+    query = MagicMock()
+    query.data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    query.from_user.id = officer.tg_id
+    query.edit_message_text = AsyncMock(side_effect=TelegramError("edit"))
+    query.answer = AsyncMock(side_effect=TelegramError("answer"))
+    send = AsyncMock(side_effect=TelegramError("send"))
+    update = SimpleNamespace(
+        callback_query=query, effective_chat=SimpleNamespace(id=CHAT_ID, send_message=send),
+    )
+    context = SimpleNamespace(db_session=jail.session, game=jail.game, tg_user=officer, bot=MagicMock())
+
+    await jail_handlers.handle_jail_put_callback.__wrapped__(update, context)
+
+    sentence = jail.session.exec(select(JailSentence)).one()
+    send.assert_awaited_once()
+    assert _callbacks(send.call_args.kwargs["reply_markup"]) == [
+        jail_handlers.jail_bail_callback(sentence.id)
+    ]
+    jail.sync.assert_awaited_once()

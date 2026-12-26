@@ -46,6 +46,13 @@ from bot.utils import ECallbackContext
 logger = logging.getLogger(__name__)
 
 
+async def _try_telegram(call, action: str) -> None:
+    try:
+        await call
+    except Exception as error:
+        logger.warning("Failed to %s: %s", action, error)
+
+
 def jail_callback(owner_id: int) -> str:
     return f"shop_jail_{owner_id}"
 
@@ -199,11 +206,16 @@ async def handle_jail_put_callback(update: Update, context: ECallbackContext):
             JAIL_BAIL_BUTTON.format(user=jail_service.get_user_name(db, target_id), price=price),
             callback_data=jail_bail_callback(sentence.id),
         )]])
-    await query.edit_message_text(JAIL_PUT_DONE)
-    await query.answer()
-    await update.effective_chat.send_message(text, parse_mode="HTML", reply_markup=keyboard)
-    await sync_status_tags(
-        context.bot, update.effective_chat.id, db, context.game.id, user_id=target_id,
+    # Посадка уже в БД: сбой одного вызова Telegram не должен отменять остальные.
+    await _try_telegram(query.edit_message_text(JAIL_PUT_DONE), "edit jail screen")
+    await _try_telegram(query.answer(), "answer jail callback")
+    await _try_telegram(
+        update.effective_chat.send_message(text, parse_mode="HTML", reply_markup=keyboard),
+        "announce sentence",
+    )
+    await _try_telegram(
+        sync_status_tags(context.bot, update.effective_chat.id, db, context.game.id, user_id=target_id),
+        "sync jail tag",
     )
 
 

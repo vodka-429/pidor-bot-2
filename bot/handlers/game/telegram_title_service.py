@@ -109,6 +109,9 @@ def get_wanted_tag(db_session, game_id: int, user_id: int) -> Optional[str]:
 
 async def _hang_tag(bot, chat_id: int, db_session, link: GamePlayer, user: TGUser, tag: str) -> None:
     if not link.is_active:
+        # Вышедшему плашку не вешаем, но уже недействительную (например, «зек» после срока) снимаем.
+        if link.status_tag is not None and link.status_tag != tag:
+            await _remove_tag(bot, chat_id, db_session, link, user)
         return
     member = await bot.get_chat_member(chat_id, user.tg_id)
     # status_tag здесь только ставится: снять повешенное надо, даже если сейчас тега

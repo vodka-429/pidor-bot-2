@@ -17,6 +17,8 @@ from bot.app.models import (
     CoinDuel,
     Game,
     GamePlayer,
+    DoubleChancePurchase,
+    GamePlayerEffect,
     GameResult,
     GiveCoinsClick,
     JailSentence,
@@ -40,6 +42,7 @@ from bot.handlers.game.duel_service import create_duel
 from bot.handlers.game.economy_pilot_service import execute_coin_rain, validate_telegram_title
 from bot.handlers.game.reroll_service import execute_reroll
 from bot.handlers.game.roulette_service import open_table, place_bet
+from bot.handlers.game.selection_service import select_winner_with_effects
 from bot.handlers.game.shop_service import buy_double_chance, buy_immunity, process_purchase
 from bot.handlers.game.telegram_title_service import sync_status_tags
 from bot.handlers.game.toast_service import execute_toast
@@ -288,6 +291,30 @@ def test_reroll_skips_prisoners_and_served(db, mocker):
 
     pool = select_winner.call_args.args[2]
     assert [p.id for p in pool] == [db.players[0].id, db.players[3].id, db.players[4].id]
+
+
+def test_birthday_double_chance_and_protection_do_not_return_prisoner(db):
+    free, prisoner = db.players[0], db.players[1]
+    _sentence(db, prisoner)
+    prisoner.birth_month, prisoner.birth_day = TODAY.month, TODAY.day
+    db.session.add(prisoner)
+    db.session.add(DoubleChancePurchase(
+        game_id=db.game.id, buyer_id=free.id, target_id=prisoner.id, year=YEAR, day=DAY_OF_YEAR,
+    ))
+    for player in db.players[2:]:
+        db.session.add(GamePlayerEffect(
+            game_id=db.game.id, user_id=player.id, immunity_year=YEAR, immunity_day=DAY_OF_YEAR,
+            immunity_buyer_id=player.id,
+        ))
+    db.session.commit()
+    draw, _ = jail_service.split_draw_players(db.session, db.game.id, db.players, NOW)
+
+    for _ in range(30):
+        result = select_winner_with_effects(
+            db.session, db.game.id, draw, TODAY, True, birthday_multiplier=4,
+        )
+        assert result.winner.id == free.id
+        assert result.birthday_players == []
 
 
 # ─── Участковый ──────────────────────────────────────────────────────────────
@@ -660,14 +687,16 @@ async def test_officer_tag_returns_bought_title_when_flag_is_off(db):
 
 
 @pytest.mark.asyncio
-async def test_owner_gets_no_tag(db):
+@pytest.mark.parametrize("status", [ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR])
+async def test_owner_and_uneditable_admin_get_no_tag(db, status):
     player = db.players[1]
     _sentence(db, player)
-    chat = _Chat(status=ChatMemberStatus.OWNER)
+    chat = _Chat(status=status)
 
     await _sync(db, chat, player)
 
     chat.bot.set_chat_member_tag.assert_not_awaited()
+    chat.bot.set_chat_administrator_custom_title.assert_not_called()
     assert _link(db, player).status_tag_visible is False
 
 
@@ -683,6 +712,33 @@ async def test_failed_tag_is_retried(db):
     chat.bot.set_chat_member_tag.side_effect = chat._set
     await _sync(db, chat, player)
     assert chat.tag == "зек"
+
+
+@pytest.mark.asyncio
+async def test_inactive_debtor_loses_stale_jail_tag(db):
+    player = db.players[1]
+    _overdue(db, player)
+    link = _link(db, player)
+    link.is_active = False
+    link.status_tag = "зек"
+    link.status_tag_visible = True
+    link.status_tag_previous = "Старый"
+    db.session.add(link)
+    db.session.commit()
+    chat = _Chat(tag="зек")
+
+    await _sync(db, chat, player)
+
+    assert chat.tag == "Старый"
+    link = _link(db, player)
+    assert (link.status_tag, link.status_tag_visible) == (None, False)
+
+    link.is_active = True
+    db.session.add(link)
+    db.session.commit()
+    await _sync(db, chat, player)
+    assert chat.tag == "должник"
+    assert _link(db, player).status_tag_previous == "Старый"
 
 
 # ─── Миграция ────────────────────────────────────────────────────────────────
