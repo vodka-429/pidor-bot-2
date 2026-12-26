@@ -33,7 +33,11 @@ from bot.handlers.game.telegram_title_service import (
     manual_title_required,
     restore_title,
 )
-from bot.handlers.game.text_static import SHOP_ERROR_NOT_YOUR_SHOP
+from bot.handlers.game.text_static import (
+    CREDIT_BLOCK_OPEN,
+    CREDIT_BLOCK_OVERDUE,
+    SHOP_ERROR_NOT_YOUR_SHOP,
+)
 from bot.utils import ECallbackContext, format_number
 
 
@@ -236,6 +240,7 @@ async def handle_shop_rain_confirm_callback(update: Update, context: ECallbackCo
             "feature_disabled": "❌ Койновый дождь отключён в этом чате.",
             "buyer_daily_limit": "❌ Вы уже запускали койновый дождь сегодня.",
             "chat_daily_limit": "❌ Сегодня в этом чате уже было три койновых дождя.",
+            "credit_open": CREDIT_BLOCK_OPEN,
             "insufficient_funds": (
                 f"❌ Недостаточно койнов. Нужно {config.constants.coin_rain_price} 🪙."
             ),
@@ -364,7 +369,10 @@ async def handle_shop_phrase_confirm_callback(update: Update, context: ECallback
         auto_commit=False,
     )
     if not success:
-        message = "❌ Недостаточно койнов" if reason == "insufficient_funds" else "❌ Не удалось сохранить фразу"
+        message = {
+            "insufficient_funds": "❌ Недостаточно койнов",
+            "credit_overdue": CREDIT_BLOCK_OVERDUE,
+        }.get(reason, "❌ Не удалось сохранить фразу")
         await query.answer(message, show_alert=True)
         return
     _delete_draft(context, update.effective_chat.id, auto_commit=False)
@@ -471,6 +479,15 @@ def _manual_title_required(member) -> bool:
     return manual_title_required(member)
 
 
+async def _reject_overdue_title(query, context) -> bool:
+    """Пока висит плашка должника, титул не меняется и не удаляется."""
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(context.db_session, context.game.id, context.tg_user.id) != "overdue":
+        return False
+    await query.answer(CREDIT_BLOCK_OVERDUE, show_alert=True)
+    return True
+
+
 async def _show_manual_title_verification(query, context, title: str, clear: bool = False) -> None:
     _save_draft(context, query.message.chat.id, {
         "kind": "telegram_title_verify",
@@ -508,6 +525,8 @@ async def handle_shop_title_confirm_callback(update: Update, context: ECallbackC
         await query.answer("❌ Черновик устарел, начните заново", show_alert=True)
         return
     title = payload["title"]
+    if await _reject_overdue_title(query, context):
+        return
     config = get_config(update.effective_chat.id)
     if not can_afford(
         context.db_session, context.game.id, context.tg_user.id,
@@ -573,6 +592,8 @@ async def handle_shop_title_verify_callback(update: Update, context: ECallbackCo
         await query.answer("❌ Проверка устарела, начните заново", show_alert=True)
         return
     desired = payload.get("title", "")
+    if await _reject_overdue_title(query, context):
+        return
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, context.tg_user.tg_id)
     except TelegramError:
@@ -604,7 +625,10 @@ async def handle_shop_title_verify_callback(update: Update, context: ECallbackCo
             auto_commit=False,
         )
         if not success:
-            message = "❌ Недостаточно койнов" if reason == "insufficient_funds" else "❌ Не удалось сохранить покупку"
+            message = {
+                "insufficient_funds": "❌ Недостаточно койнов",
+                "credit_overdue": CREDIT_BLOCK_OVERDUE,
+            }.get(reason, "❌ Не удалось сохранить покупку")
             await query.answer(message, show_alert=True)
             return
     _delete_draft(context, update.effective_chat.id, auto_commit=False)
@@ -622,6 +646,8 @@ async def handle_shop_title_clear_callback(update: Update, context: ECallbackCon
     query = update.callback_query
     owner_id = _owner_id(query.data)
     if await _reject_foreign_shop(query, owner_id):
+        return
+    if await _reject_overdue_title(query, context):
         return
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, context.tg_user.tg_id)

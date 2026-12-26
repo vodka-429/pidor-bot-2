@@ -38,6 +38,7 @@ from bot.handlers.game.roulette_view import (
     render_table_text,
 )
 from bot.handlers.game.text_static import (
+    CREDIT_BLOCK_OVERDUE,
     ROULETTE_COLORS,
     ROULETTE_ERROR_ALREADY_OPEN,
     ROULETTE_ERROR_BANK_LIMIT,
@@ -105,6 +106,7 @@ def _error_text(reason: str, constants) -> str:
         "already_open": ROULETTE_ERROR_ALREADY_OPEN,
         "window_closed": ROULETTE_ERROR_WINDOW_CLOSED,
         "table_limit": ROULETTE_ERROR_TABLE_LIMIT,
+        "credit_overdue": CREDIT_BLOCK_OVERDUE,
     }
     return messages.get(reason, ROULETTE_ERROR_GENERIC)
 

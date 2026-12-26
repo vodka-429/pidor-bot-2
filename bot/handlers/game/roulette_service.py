@@ -268,13 +268,17 @@ def open_table(
 ) -> Tuple[bool, str, Optional[RouletteTable]]:
     """
     Открыть стол. Причины ошибок: feature_disabled, not_registered, already_open,
-    window_closed, table_limit.
+    window_closed, table_limit, credit_overdue.
     """
     constants = get_config_by_game_id(db_session, game_id).constants
     if not constants.roulette_enabled:
         return False, "feature_disabled", None
     if not _is_active_player(db_session, game_id, user_id):
         return False, "not_registered", None
+
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, user_id) == "overdue":
+        return False, "credit_overdue", None
 
     _lock_game(db_session, game_id)
     ok, reason, target = can_open_table(db_session, game_id, today, constants, now_utc)
@@ -331,7 +335,7 @@ def place_bet(
     Поставить фишку игрока на поле. Койны списываются сразу (год списания — год ставки).
 
     Причины ошибок: feature_disabled, invalid_field, not_registered, table_closed,
-    number_limit, player_limit, insufficient_funds, bank_limit.
+    number_limit, player_limit, insufficient_funds, bank_limit, credit_overdue.
     """
     constants = get_config_by_game_id(db_session, game_id).constants
     if not constants.roulette_enabled:
@@ -340,6 +344,9 @@ def place_bet(
         return False, "invalid_field", None
     if not _is_active_player(db_session, game_id, user_id):
         return False, "not_registered", None
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, user_id) == "overdue":
+        return False, "credit_overdue", None
 
     _lock_game(db_session, game_id)
     table = db_session.get(RouletteTable, table_id)

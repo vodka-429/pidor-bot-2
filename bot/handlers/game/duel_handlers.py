@@ -32,6 +32,7 @@ from bot.handlers.game.shop_helpers import format_date_readable
 from bot.handlers.game.text_static import (
     ACHIEVEMENT_EARNED_NO_REWARD_TEMPLATE,
     ACHIEVEMENTS_EARNED_HEADER,
+    CREDIT_BLOCK_OVERDUE,
     DUEL_ANNOUNCEMENT,
     DUEL_ERROR_ALREADY_CHALLENGED,
     DUEL_ERROR_ALREADY_IN_DUEL,
@@ -114,6 +115,7 @@ def _duel_error_text(reason: str, target: TGUser = None, min_stake: int = 2) -> 
         "target_not_richer": DUEL_ERROR_TARGET_NOT_RICHER,
         "insufficient_funds": f"❌ Недостаточно койнов. Минимум {min_stake} 🪙.",
         "invalid_stake": DUEL_ERROR_GENERIC,
+        "credit_overdue": CREDIT_BLOCK_OVERDUE,
         "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
     }
     return messages.get(reason, DUEL_ERROR_GENERIC)
@@ -204,7 +206,9 @@ async def handle_shop_duel_target_callback(update: Update, context: ECallbackCon
         await query.answer(_duel_error_text("target_busy", target), show_alert=True)
         return
 
-    wealths = get_duel_wealths(db, context.game.id, [context.tg_user.id, target_id])
+    wealths = get_duel_wealths(
+        db, context.game.id, [context.tg_user.id, target_id], context.tg_user.id
+    )
     challenger_wealth = wealths.get(context.tg_user.id, 0)
     target_wealth = wealths.get(target_id, 0)
     if target_wealth <= challenger_wealth:
@@ -329,6 +333,7 @@ async def handle_shop_police_confirm_callback(update: Update, context: ECallback
             messages = {
                 "feature_disabled": DUEL_ERROR_DISABLED,
                 "already_called": DUEL_ERROR_POLICE_ON_DUTY,
+                "credit_overdue": CREDIT_BLOCK_OVERDUE,
                 "insufficient_funds": f"❌ Недостаточно койнов. Нужно {c.police_price} 🪙.",
                 "not_registered": "❌ Сначала зарегистрируйся: /pidoreg",
             }

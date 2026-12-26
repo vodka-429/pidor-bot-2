@@ -165,6 +165,17 @@ def create_shop_keyboard(owner_user_id: int, chat_id: int, active_effects: dict 
 
         buttons.append(button)
 
+    # Долг должен быть виден и погашаем даже при выключенных кредитах
+    if (
+        active_effects and active_effects.get('credit_debt')
+        and not any(item['callback_data'] == 'shop_credit' for item in items)
+    ):
+        from bot.handlers.game.text_static import CREDIT_SHOP_NAME
+        buttons.append(InlineKeyboardButton(
+            text=CREDIT_SHOP_NAME,
+            callback_data=format_shop_callback_data('credit', owner_user_id),
+        ))
+
     keyboard = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
     keyboard.append([InlineKeyboardButton(
         text="ℹ️ Что тут можно купить",
@@ -431,6 +442,14 @@ def format_shop_menu_message(balance: int, chat_id: int, user_name: str = None, 
             statuses.append(escape_markdown2(SHOP_STATUS_DEPOSIT.format(
                 amount=active_effects['deposit_amount'],
                 matures=active_effects.get('deposit_matures', ''),
+            )))
+
+        if active_effects.get('credit_debt'):
+            from bot.handlers.game.text_static import SHOP_STATUS_CREDIT, SHOP_STATUS_CREDIT_OVERDUE
+            template = SHOP_STATUS_CREDIT_OVERDUE if active_effects.get('credit_overdue') else SHOP_STATUS_CREDIT
+            statuses.append(escape_markdown2(template.format(
+                left=active_effects['credit_debt'],
+                due=active_effects.get('credit_due', ''),
             )))
 
     status_info = ""

@@ -80,6 +80,10 @@ def execute_toast(
     if not config.constants.toast_enabled:
         raise ValueError("Toast is disabled for this chat")
 
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, sender_id) is not None:
+        raise ValueError("Toast is not allowed with an open credit")
+
     price = config.constants.toast_price
     commission = calculate_toast_commission(price)
     amount_received = price - commission

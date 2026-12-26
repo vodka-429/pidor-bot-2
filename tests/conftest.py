@@ -146,3 +146,22 @@ def mock_shop_effects(request, mocker):
     mocker.patch('bot.handlers.game.shop_service.get_or_create_player_effects', return_value=mock_effect)
     mocker.patch('bot.handlers.game.game_effects_service.get_or_create_player_effects', return_value=mock_effect)
     return mock_effect
+
+
+@pytest.fixture(autouse=True)
+def mock_credit_lookups(request, mocker):
+    """
+    Многие тесты мокают db.exec, а MagicMock истинный: без этого игрок выглядел бы должником.
+    Во всех тестах, кроме тестов кредитов, кредитов нет.
+    """
+    if any(name in request.node.nodeid for name in ['test_credit_service', 'test_credit_handlers', 'test_debtor_tags']):
+        return
+    service = 'bot.handlers.game.credit_service'
+    mocker.patch(f'{service}.get_credit_block', return_value=None)
+    mocker.patch(f'{service}.get_open_credit', return_value=None)
+    mocker.patch(f'{service}.get_issued_total', return_value=0)
+    mocker.patch(f'{service}.get_unmarked_debtor_ids', return_value=set())
+    mocker.patch(f'{service}.settle_credits', return_value=[])
+    mocker.patch(f'{service}.format_credits_block', return_value="")
+    mocker.patch('bot.handlers.game.telegram_title_service.sync_debtor_tags', new_callable=AsyncMock)
+    mocker.patch('bot.handlers.game.coin_service.get_open_credit_debts', return_value={})

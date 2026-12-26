@@ -21,6 +21,7 @@ from bot.app.models import (
     UserAchievement,
 )
 from bot.handlers.game.cbr_service import calculate_commission_amount
+from bot.handlers.game import coin_service
 from bot.handlers.game.coin_service import add_coins, get_balances, get_open_deposit_amounts
 from bot.handlers.game.config import GameConstants, get_config_by_game_id
 from bot.handlers.game.deposit_service import (
@@ -211,14 +212,23 @@ def get_pending_duels(db_session, game_id: int, year: int, day: int) -> List[Coi
     ).all())
 
 
-def get_duel_wealths(db_session, game_id: int, user_ids: Iterable[int]) -> Dict[int, int]:
-    """Богатство игроков для дуэли: баланс за всё время + тело открытого вклада."""
+def get_duel_wealths(
+    db_session, game_id: int, user_ids: Iterable[int], challenger_id: Optional[int] = None
+) -> Dict[int, int]:
+    """
+    Богатство игроков для дуэли: баланс за всё время + тело открытого вклада.
+
+    Долг по кредиту вычитается у всех, кроме вызывающего (challenger_id).
+    """
     wealths = get_balances(db_session, game_id, user_ids)
     if not wealths:
         return wealths
     for user_id, amount in get_open_deposit_amounts(db_session, game_id).items():
         if user_id in wealths:
             wealths[user_id] += amount
+    for user_id, debt in coin_service.get_open_credit_debts(db_session, game_id).items():
+        if user_id in wealths and user_id != challenger_id:
+            wealths[user_id] -= debt
     return wealths
 
 
@@ -251,7 +261,7 @@ def get_duel_targets(
     """
     players = [player for player in active_players if player.id is not None]
     wealths = get_duel_wealths(
-        db_session, game_id, [player.id for player in players] + [challenger_id]
+        db_session, game_id, [player.id for player in players] + [challenger_id], challenger_id
     )
     challenger_wealth = wealths.get(challenger_id, 0)
     targets = [
@@ -289,7 +299,7 @@ def create_duel(
     Returns:
         (success, reason, duel). Коды ошибок: feature_disabled, not_registered,
         police_on_duty, police_called, already_challenged, already_in_duel, target_busy, target_not_richer,
-        invalid_stake, insufficient_funds.
+        invalid_stake, insufficient_funds, credit_overdue.
     """
     config = get_config_by_game_id(db_session, game_id)
     c = config.constants
@@ -298,6 +308,9 @@ def create_duel(
 
     if not _is_active_player(db_session, game_id, challenger_id):
         return False, "not_registered", None
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, challenger_id) == "overdue":
+        return False, "credit_overdue", None
     if not _is_active_player(db_session, game_id, target_id):
         return False, "target_not_richer", None
 
@@ -316,7 +329,7 @@ def create_duel(
         return False, "target_busy", None
 
     created_year = current_date.year
-    wealths = get_duel_wealths(db_session, game_id, [challenger_id, target_id])
+    wealths = get_duel_wealths(db_session, game_id, [challenger_id, target_id], challenger_id)
     challenger_wealth = wealths.get(challenger_id, 0)
     target_wealth = wealths.get(target_id, 0)
     if challenger_id == target_id or target_wealth <= challenger_wealth:

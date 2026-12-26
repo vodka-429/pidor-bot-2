@@ -48,6 +48,15 @@ from bot.handlers.game.economy_pilot_handlers import (
     handle_shop_title_input_callback,
     handle_shop_title_verify_callback,
 )
+from bot.handlers.game.credit_handlers import (
+    handle_shop_credit_amount_callback,
+    handle_shop_credit_callback,
+    handle_shop_credit_extend_callback,
+    handle_shop_credit_extend_confirm_callback,
+    handle_shop_credit_repay_callback,
+    handle_shop_credit_take_callback,
+    handle_shop_credit_term_callback,
+)
 from bot.handlers.game.deposit_handlers import (
     handle_shop_deposit_callback,
     handle_shop_deposit_open_callback,
@@ -189,6 +198,13 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_open_callback, pattern=r'^shop_deposit_x_\d+_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_withdraw_callback, pattern=r'^shop_deposit_w_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_withdraw_confirm_callback, pattern=r'^shop_deposit_w_ok_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_callback, pattern=r'^shop_credit_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_term_callback, pattern=r'^shop_credit_t_\d+_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_amount_callback, pattern=r'^shop_credit_a_\d+_\d+_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_take_callback, pattern=r'^shop_credit_x_\d+_\d+_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_repay_callback, pattern=r'^shop_credit_r_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_callback, pattern=r'^shop_credit_e_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_confirm_callback, pattern=r'^shop_credit_e_ok_\d+$'))
 
     # Roulette (casino) handlers
     application.add_handler(CommandHandler('roulette', roulette_cmd, filters=ne))

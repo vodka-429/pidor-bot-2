@@ -5,7 +5,14 @@ from typing import Dict, Iterable, List, Tuple, Optional
 from sqlalchemy import func
 from sqlmodel import select
 
-from bot.app.models import DEPOSIT_STATUS_OPEN, CoinDeposit, PidorCoinTransaction, TGUser
+from bot.app.models import (
+    CREDIT_STATUS_OPEN,
+    DEPOSIT_STATUS_OPEN,
+    CoinCredit,
+    CoinDeposit,
+    PidorCoinTransaction,
+    TGUser,
+)
 
 # Получаем логгер для этого модуля
 logger = logging.getLogger(__name__)
@@ -107,6 +114,30 @@ def get_open_deposit_amounts(db_session, game_id: int) -> Dict[int, int]:
     return amounts
 
 
+def get_open_credit_debts(db_session, game_id: int, year: Optional[int] = None) -> Dict[int, int]:
+    """
+    Долги по открытым кредитам чата: {user_id: долг}.
+
+    year=None - весь долг (для балансов за всё время). С годом - то, что надо вычесть из
+    годовой суммы: остаток тела только у кредита, выданного в этом году (его транзакции
+    выдачи и погашения лежат в году выдачи), плюс неоплаченные проценты и штраф.
+    """
+    credits = db_session.exec(
+        select(CoinCredit).where(
+            CoinCredit.game_id == game_id,
+            CoinCredit.status == CREDIT_STATUS_OPEN,
+        )
+    ).all()
+    debts: Dict[int, int] = {}
+    for credit in credits:
+        amount = credit.interest - credit.interest_paid + credit.penalty - credit.penalty_paid
+        if year is None or credit.opened_date.year == year:
+            amount += credit.principal - credit.principal_paid
+        if amount:
+            debts[credit.user_id] = debts.get(credit.user_id, 0) + amount
+    return debts
+
+
 def get_leaderboard(db_session, game_id: int, limit: int = 50) -> List[Tuple[TGUser, int]]:
     """
     Получить топ по койнам за всё время.
@@ -165,18 +196,21 @@ def get_leaderboard_by_year_with_deposits(
     db_session, game_id: int, year: int, limit: int = 50
 ) -> List[Tuple[TGUser, int]]:
     """
-    Топ за год с открытыми вкладами: тело вклада прибавляется к годовой сумме игрока,
-    чтобы койны нельзя было спрятать на вкладе. Без вкладов — то же, что get_leaderboard_by_year.
+    Топ за год с открытыми вкладами и кредитами: тело вклада прибавляется к годовой сумме
+    игрока, чтобы койны нельзя было спрятать на вкладе, а долг по кредиту вычитается.
+    Без вкладов и долгов - то же, что get_leaderboard_by_year.
     """
-    deposits = get_open_deposit_amounts(db_session, game_id)
-    if not deposits:
+    adjustments = get_open_deposit_amounts(db_session, game_id)
+    for user_id, debt in get_open_credit_debts(db_session, game_id, year).items():
+        adjustments[user_id] = adjustments.get(user_id, 0) - debt
+    if not adjustments:
         return get_leaderboard_by_year(db_session, game_id, year, limit=limit)
 
     totals: Dict[int, List] = {
         user.id: [user, coins]
         for user, coins in get_leaderboard_by_year(db_session, game_id, year, limit=None)
     }
-    for user_id, amount in deposits.items():
+    for user_id, amount in adjustments.items():
         if user_id in totals:
             totals[user_id][1] += amount
             continue
@@ -204,6 +238,9 @@ def compute_redistribution_swap(
     include_deposits: тела открытых вкладов считаются частью годового баланса. Сам своп
     двигает только кошельки, поэтому delta не больше кошелька богатого игрока.
 
+    Долги по открытым кредитам вычитаются при расстановке мест; для суммы свопа
+    отрицательный остаток должника считается нулём.
+
     Returns:
         (rich_user, winner_before, rich_coins, delta) или None.
         Балансы указаны до свопа. Богатый игрок передаёт победителю delta койнов.
@@ -215,14 +252,18 @@ def compute_redistribution_swap(
 
     active_ids = {p.id for p in active_players}
     deposits = get_open_deposit_amounts(db_session, game_id) if include_deposits else {}
+    debts = get_open_credit_debts(db_session, game_id, cur_year)
     raw = get_leaderboard_by_year(db_session, game_id, cur_year, limit=n + 20)
 
-    board = [(u, c + deposits.get(u.id, 0)) for u, c in raw if u.id in active_ids]
+    board = [
+        (u, c + deposits.get(u.id, 0) - debts.get(u.id, 0))
+        for u, c in raw if u.id in active_ids
+    ]
 
     board_ids = {u.id for u, _ in board}
     for p in active_players:
         if p.id not in board_ids:
-            board.append((p, deposits.get(p.id, 0)))
+            board.append((p, deposits.get(p.id, 0) - debts.get(p.id, 0)))
 
     board.sort(key=lambda x: x[1], reverse=True)
 
@@ -238,8 +279,10 @@ def compute_redistribution_swap(
     if rich_user.id == winner.id:
         return None
 
-    delta = rich_coins - winner_before
-    if deposits.get(rich_user.id, 0) > 0:
+    rich_value = max(rich_coins, 0) if rich_user.id in debts else rich_coins
+    winner_value = max(winner_before, 0) if winner.id in debts else winner_before
+    delta = rich_value - winner_value
+    if deposits.get(rich_user.id, 0) > 0 or rich_user.id in debts or winner.id in debts:
         delta = min(delta, max(get_balance(db_session, game_id, rich_user.id), 0))
     if delta <= 0:
         return None

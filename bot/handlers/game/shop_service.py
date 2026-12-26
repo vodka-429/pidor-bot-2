@@ -159,6 +159,11 @@ def process_purchase(db_session, game_id: int, user_id: int, price: int, year: i
     # Локальный импорт для избежания циклической зависимости
     from bot.handlers.game.transfer_service import get_or_create_chat_bank
 
+    # Должнику с просрочкой покупки закрыты
+    from bot.handlers.game.credit_service import get_credit_block
+    if get_credit_block(db_session, game_id, user_id) == "overdue":
+        return False, "credit_overdue", 0
+
     # Проверяем баланс
     if not can_afford(db_session, game_id, user_id, price):
         logger.debug(f"User {user_id} cannot afford price {price} in game {game_id}")
@@ -251,6 +256,17 @@ def get_shop_items(chat_id: int = 0) -> List[Dict[str, any]]:
                 'Один прогноз в день.'
             ),
             'callback_data': 'shop_predict'
+        })
+
+    # Кредит из банка чата
+    if constants.credit_enabled:
+        from bot.handlers.game.text_static import CREDIT_SHOP_DESCRIPTION, CREDIT_SHOP_NAME
+        items.append({
+            'name': CREDIT_SHOP_NAME,
+            'short_name': CREDIT_SHOP_NAME,
+            'price': None,
+            'description': CREDIT_SHOP_DESCRIPTION,
+            'callback_data': 'shop_credit'
         })
 
     # Передать койны
