@@ -15,6 +15,7 @@ from bot.handlers.game.credit_service import (
     extend_credit,
     get_credit_options,
     get_debt_left,
+    get_due_on,
     get_extension_terms,
     get_open_credit,
     open_credit,
@@ -137,7 +138,7 @@ def build_credit_view(db, credit, today: date, owner_id: int, extension_days: in
         principal=credit.principal - credit.principal_paid,
         interest=credit.interest - credit.interest_paid,
         penalty=credit.penalty - credit.penalty_paid,
-        due=html_escape(_readable(credit.due_on)),
+        due=html_escape(_readable(get_due_on(credit, today))),
         wallet=wallet,
     )
     if credit.overdue_since is not None:
@@ -344,7 +345,7 @@ async def handle_shop_credit_extend_callback(update: Update, context: ECallbackC
     if reason != "success":
         await query.answer(_error_text(reason), show_alert=True)
         return
-    pay_now, added, due_on = get_extension_terms(credit, days)
+    pay_now, added, due_on = get_extension_terms(credit, days, _today())
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton(
             CREDIT_EXTEND_CONFIRM_BUTTON, callback_data=credit_extend_confirm_callback(owner_id),

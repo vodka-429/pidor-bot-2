@@ -451,7 +451,8 @@ class CoinCredit(SQLModel, table=True):
     overdue_since: Optional[date] = Field(default=None)
     frozen_on: Optional[date] = Field(default=None)      # Игрок вышел из игры: срок заморожен
     grace_used: bool = Field(default=False, nullable=False)  # Отсрочка из-за запертых койнов
-    tag_applied: bool = Field(default=False, nullable=False)  # Telegram-тег "должник" повешен
+    tag_applied: bool = Field(default=False, nullable=False)  # Тег повешен и ещё не снят ботом
+    tag_visible: bool = Field(default=False, nullable=False)  # Тег "должник" сейчас виден в чате
     previous_tag: Optional[str] = Field(default=None)    # Непокупной тег до плашки
     status: str = Field(default="open", nullable=False)  # open | repaid
     created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)

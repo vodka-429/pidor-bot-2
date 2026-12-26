@@ -40,6 +40,7 @@ from bot.handlers.game.credit_service import (
     get_debt_left,
     get_earned_30d,
     get_issued_total,
+    get_unmarked_debtor_ids,
     open_credit,
     repay_credit,
     settle_credits,
@@ -445,6 +446,68 @@ def test_year_boundary_transactions_and_leaderboard(credit_session, env):
     ]
     totals = {user.id: coins for user, coins in get_leaderboard_by_year(session, game.id, 2026)}
     assert totals[players[0].id] == 100
+
+
+def test_swap_is_capped_by_wallet_after_repaying_last_year_credit(credit_session, env):
+    """Возврат тела пишется годом выдачи, поэтому годовая сумма 2027 больше кошелька."""
+    session, game, players = credit_session
+    rich = players[0]
+    extra = []
+    for index in range(6):
+        user = TGUser(tg_id=6000 + index, username=f"late{index}", first_name="Late")
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        session.add(GamePlayer(game_id=game.id, user_id=user.id, is_active=True))
+        session.commit()
+        extra.append(user)
+    _take(session, game, rich, amount=50)
+    _empty_wallet(session, game, rich)
+    _give(session, game, rich, 200, reason="pidor_win", year=2027)
+    assert repay_credit(session, game.id, rich.id, date(2027, 1, 5))[1] == "repaid"
+    assert get_balance(session, game.id, rich.id) == 145
+    poor = extra[-1]  # без транзакций в 2027, последний в списке
+
+    result = compute_redistribution_swap(session, game.id, 2027, poor, players + extra)
+
+    rich_user, before, rich_coins, delta = result
+    assert (rich_user.id, before, rich_coins, delta) == (rich.id, 0, 195, 145)
+
+
+def test_returned_player_can_extend_before_the_next_draw(credit_session, env):
+    session, game, players = credit_session
+    credit = _take(session, game, players[0], term=7)
+    link = session.exec(select(GamePlayer).where(GamePlayer.user_id == players[0].id)).first()
+    link.is_active = False
+    session.add(link)
+    session.commit()
+    _settle(session, game, TODAY + timedelta(days=3))
+    link.is_active = True
+    session.add(link)
+    session.commit()
+
+    success, reason, _, _ = extend_credit(session, game.id, players[0].id, TODAY + timedelta(days=20))
+
+    assert (success, reason) == (True, "success")
+    session.refresh(credit)
+    assert (credit.due_on, credit.frozen_on) == (TODAY + timedelta(days=31), None)
+    _settle(session, game, TODAY + timedelta(days=21))
+    session.refresh(credit)
+    assert credit.due_on == TODAY + timedelta(days=31)
+
+
+def test_new_debtor_is_marked_in_the_top_right_away(credit_session, env):
+    from bot.handlers.game.commands import build_coins_table
+
+    session, game, players = credit_session
+    _make_overdue(session, game, players[0])
+
+    debtors = get_unmarked_debtor_ids(session, game.id)
+    board = get_leaderboard_by_year_with_deposits(session, game.id, YEAR)
+
+    assert debtors == {players[0].id}
+    table = build_coins_table(board, {}, debtors)
+    assert [line for line in table.splitlines() if "должник" in line and "player0" in line]
 
 
 def test_credits_block_mentions_untagged_debtor(credit_session, env):

@@ -1584,9 +1584,10 @@ async def pidorcoinsme_cmd(update: Update, context: GECallbackContext):
         from bot.handlers.game.shop_helpers import format_date_readable
         from bot.handlers.game.text_static import COINS_PERSONAL_CREDIT, COINS_PERSONAL_CREDIT_OVERDUE
         template = COINS_PERSONAL_CREDIT_OVERDUE if credit.overdue_since else COINS_PERSONAL_CREDIT
+        due_on = credit_service.get_due_on(credit, current_datetime().date())
         message += template.format(
             amount=format_number(credit_service.get_debt_left(credit)),
-            due=escape_markdown2(format_date_readable(credit.due_on.year, credit.due_on.timetuple().tm_yday)),
+            due=escape_markdown2(format_date_readable(due_on.year, due_on.timetuple().tm_yday)),
         )
     await update.effective_chat.send_message(message, parse_mode="MarkdownV2")
     logger.info(f"Showed coin balance for user {context.tg_user.id}: {balance} coins")
@@ -1665,7 +1666,9 @@ async def pidorshop_cmd(update: Update, context: GECallbackContext):
         add_deposit_status(context.db_session, context.game.id, context.tg_user.id, active_effects)
 
     from bot.handlers.game import credit_service
-    credit_service.add_credit_status(context.db_session, context.game.id, context.tg_user.id, active_effects)
+    credit_service.add_credit_status(
+        context.db_session, context.game.id, context.tg_user.id, active_effects, current_date
+    )
 
     # Создаём клавиатуру магазина с owner_user_id для проверки прав и информацией об активных эффектах
     # ВАЖНО: используем tg_id (Telegram ID), а не id (внутренний ID БД)
@@ -3144,7 +3147,9 @@ async def handle_shop_predict_cancel_callback(update: Update, context: GECallbac
     )
 
     from bot.handlers.game import credit_service
-    credit_service.add_credit_status(context.db_session, context.game.id, context.tg_user.id, active_effects)
+    credit_service.add_credit_status(
+        context.db_session, context.game.id, context.tg_user.id, active_effects, current_date
+    )
 
     # Создаём клавиатуру магазина
     keyboard = create_shop_keyboard(owner_user_id=context.tg_user.tg_id, chat_id=update.effective_chat.id, active_effects=active_effects)
@@ -3217,7 +3222,9 @@ async def handle_shop_back_callback(update: Update, context: GECallbackContext):
         add_deposit_status(context.db_session, context.game.id, context.tg_user.id, active_effects)
 
     from bot.handlers.game import credit_service
-    credit_service.add_credit_status(context.db_session, context.game.id, context.tg_user.id, active_effects)
+    credit_service.add_credit_status(
+        context.db_session, context.game.id, context.tg_user.id, active_effects, current_date
+    )
 
     # Создаём клавиатуру магазина
     keyboard = create_shop_keyboard(owner_user_id=context.tg_user.tg_id, chat_id=update.effective_chat.id, active_effects=active_effects)

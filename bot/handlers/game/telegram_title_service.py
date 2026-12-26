@@ -90,23 +90,27 @@ async def _hang_tag(bot, chat_id: int, db_session, credit: CoinCredit) -> None:
     if link is None or not link.is_active or user is None:
         return
     member = await bot.get_chat_member(chat_id, user.tg_id)
+    # tag_applied здесь только поднимается: снять повешенное надо, даже если сейчас тега
+    # не видно (например, должника сделали админом). Наличие тега по факту - tag_visible.
     if _is_gone(member):
-        return
-    if _current_title(member) == DEBTOR_TAG:
+        credit.tag_visible = False
+    elif _current_title(member) == DEBTOR_TAG:
         credit.tag_applied = True
+        credit.tag_visible = True
     elif manual_title_required(member):
-        credit.tag_applied = False
+        credit.tag_visible = False
     else:
         try:
             _, previous = await apply_title(bot, chat_id, user.tg_id, member, DEBTOR_TAG)
         except (TelegramError, PermissionError) as error:
             logger.warning("Debtor tag not set for user %s: %s", credit.user_id, error)
-            credit.tag_applied = False
+            credit.tag_visible = False
         else:
             # Купленный титул вернём из GamePlayer.telegram_title, запоминаем только остальное.
             if not credit.tag_applied and previous and previous not in (DEBTOR_TAG, link.telegram_title):
                 credit.previous_tag = previous
             credit.tag_applied = True
+            credit.tag_visible = True
     db_session.add(credit)
     db_session.commit()
 
@@ -116,13 +120,17 @@ async def _remove_tag(bot, chat_id: int, db_session, credit: CoinCredit) -> None
     user = db_session.get(TGUser, credit.user_id)
     if user is not None:
         member = await bot.get_chat_member(chat_id, user.tg_id)
+        # Владельцу и нередактируемому админу бот титул не меняет: повторим на следующем розыгрыше.
+        if not _is_gone(member) and manual_title_required(member):
+            return
         current = _current_title(member)
         # Тег, изменённый руками на другой, не трогаем.
-        if not _is_gone(member) and not manual_title_required(member) and current in ("", DEBTOR_TAG):
+        if not _is_gone(member) and current in ("", DEBTOR_TAG):
             target = (link.telegram_title if link else None) or credit.previous_tag or ""
             if target != current:
                 await apply_title(bot, chat_id, user.tg_id, member, target)
     credit.tag_applied = False
+    credit.tag_visible = False
     db_session.add(credit)
     db_session.commit()
 

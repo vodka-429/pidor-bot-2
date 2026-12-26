@@ -987,7 +987,7 @@ CREDIT_LINE_REPAID = "✅ {user} закрывает кредит: {paid} 🪙 в
 CREDIT_LINE_PARTIAL = "💸 {user}: списано {paid} 🪙, долг {left} 🪙"
 CREDIT_LINE_GRACE = "⏳ {user}: койны заперты в разборках, отсрочка до следующего розыгрыша. Долг {left} 🪙"
 CREDIT_LINE_OVERDUE = (
-    "🚨 {user} просрочил(а) кредит! Штраф {penalty} 🪙, долг {left} 🪙. Магазин закрыт, на тебе плашка «должник»"
+    "🚨 {user} просрочил(а) кредит! Штраф {penalty} 🪙, долг {left} 🪙. Магазин закрыт"
 )
 CREDIT_LINE_DEPOSIT_CLOSED = " (вклад закрыт досрочно)"
 CREDIT_LINE_PAID_SUFFIX = " (списано {paid} 🪙)"

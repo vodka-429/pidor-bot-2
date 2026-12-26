@@ -346,6 +346,16 @@ def repay_credit(
     return True, "repaid" if closed else "partial", credit, paid
 
 
+def get_due_on(credit: CoinCredit, today: date) -> date:
+    """
+    Срок с учётом заморозки: вернувшемуся игроку срок сдвигается на время отсутствия,
+    даже если розыгрыш ещё не успел это записать.
+    """
+    if credit.frozen_on is None:
+        return credit.due_on
+    return credit.due_on + max(today - credit.frozen_on, timedelta(0))
+
+
 def check_extension(credit: Optional[CoinCredit], today: date) -> str:
     """Можно ли продлить: "success", no_credit, overdue, already_extended, too_late."""
     if credit is None:
@@ -354,17 +364,17 @@ def check_extension(credit: Optional[CoinCredit], today: date) -> str:
         return "overdue"
     if credit.extended_on is not None:
         return "already_extended"
-    if today >= credit.due_on:
+    if today >= get_due_on(credit, today):
         return "too_late"
     return "success"
 
 
-def get_extension_terms(credit: CoinCredit, days: int) -> Tuple[int, int, date]:
+def get_extension_terms(credit: CoinCredit, days: int, today: date) -> Tuple[int, int, date]:
     """(сколько процентов платить сейчас, сколько добавится к долгу, новый срок)."""
     pay_now = credit.interest - credit.interest_paid
     principal_left = credit.principal - credit.principal_paid
     added = calc_credit_interest(principal_left, credit.rate_bp, days) if principal_left > 0 else 0
-    return pay_now, added, credit.due_on + timedelta(days=days)
+    return pay_now, added, get_due_on(credit, today) + timedelta(days=days)
 
 
 def extend_credit(
@@ -388,7 +398,7 @@ def extend_credit(
     reason = check_extension(credit, today)
     if reason != "success":
         return False, reason, credit, 0
-    pay_now, added, due_on = get_extension_terms(credit, days)
+    pay_now, added, due_on = get_extension_terms(credit, days, today)
     if pay_now > get_balance(db_session, game_id, user_id):
         return False, "insufficient_funds", credit, 0
     if pay_now > 0:
@@ -402,6 +412,7 @@ def extend_credit(
     credit.interest_paid += pay_now
     credit.interest += added
     credit.due_on = due_on
+    credit.frozen_on = None  # сдвиг уже учтён в due_on
     credit.extended_on = today
     db_session.add(credit)
     db_session.commit()
@@ -515,13 +526,13 @@ def settle_credits(db_session, game_id: int, today: date, pay_year: int) -> List
 
 
 def _get_unmarked_debts(db_session, game_id: int) -> List[CoinCredit]:
-    """Просроченные кредиты активных игроков, чей Telegram-тег повесить не удалось."""
+    """Просроченные кредиты активных игроков, у которых тега "должник" по факту нет."""
     credits = db_session.exec(
         select(CoinCredit).where(
             CoinCredit.game_id == game_id,
             CoinCredit.status == CREDIT_STATUS_OPEN,
             CoinCredit.overdue_since.is_not(None),
-            CoinCredit.tag_applied == False,  # noqa: E712
+            CoinCredit.tag_visible == False,  # noqa: E712
         ).order_by(CoinCredit.id)
     ).all()
     return [c for c in credits if _is_active_player(db_session, game_id, c.user_id)]
@@ -570,15 +581,14 @@ def format_credits_block(db_session, game_id: int, events: List[CreditEvent]) ->
     return "\n".join([CREDIT_BLOCK_HEADER] + lines)
 
 
-def add_credit_status(db_session, game_id: int, user_id: int, active_effects: dict) -> dict:
+def add_credit_status(db_session, game_id: int, user_id: int, active_effects: dict, today: date) -> dict:
     """Добавить в active_effects магазина долг по кредиту (если он открыт)."""
     from bot.handlers.game.shop_helpers import format_date_readable
 
     credit = get_open_credit(db_session, game_id, user_id)
     if credit is not None:
         active_effects['credit_debt'] = get_debt_left(credit)
-        active_effects['credit_due'] = format_date_readable(
-            credit.due_on.year, credit.due_on.timetuple().tm_yday
-        )
+        due_on = get_due_on(credit, today)
+        active_effects['credit_due'] = format_date_readable(due_on.year, due_on.timetuple().tm_yday)
         active_effects['credit_overdue'] = credit.overdue_since is not None
     return active_effects

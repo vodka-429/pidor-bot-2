@@ -235,8 +235,9 @@ def compute_redistribution_swap(
 
     Вызывать до начисления наград и выплат текущего розыгрыша.
 
-    include_deposits: тела открытых вкладов считаются частью годового баланса. Сам своп
-    двигает только кошельки, поэтому delta не больше кошелька богатого игрока.
+    include_deposits: тела открытых вкладов считаются частью годового баланса.
+
+    Своп двигает только кошельки, поэтому delta всегда не больше кошелька богатого игрока.
 
     Долги по открытым кредитам вычитаются при расстановке мест; для суммы свопа
     отрицательный остаток должника считается нулём.
@@ -282,8 +283,11 @@ def compute_redistribution_swap(
     rich_value = max(rich_coins, 0) if rich_user.id in debts else rich_coins
     winner_value = max(winner_before, 0) if winner.id in debts else winner_before
     delta = rich_value - winner_value
-    if deposits.get(rich_user.id, 0) > 0 or rich_user.id in debts or winner.id in debts:
-        delta = min(delta, max(get_balance(db_session, game_id, rich_user.id), 0))
+    if delta <= 0:
+        return None
+    # Годовая сумма может быть больше кошелька (вклад, долг, возврат кредита прошлым годом),
+    # а двигаются только кошельки.
+    delta = min(delta, max(get_balance(db_session, game_id, rich_user.id), 0))
     if delta <= 0:
         return None
 

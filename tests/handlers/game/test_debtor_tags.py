@@ -9,6 +9,7 @@ from telegram.constants import ChatMemberStatus
 from telegram.error import TelegramError
 
 from bot.app.models import CoinCredit, Game, GamePlayer, TGUser
+from bot.handlers.game.credit_service import get_unmarked_debtor_ids
 from bot.handlers.game.telegram_title_service import DEBTOR_TAG, sync_debtor_tags
 
 CHAT_ID = -1001
@@ -160,3 +161,31 @@ async def test_failed_removal_is_retried(tag_session):
     session.refresh(credit)
     assert credit.tag_applied is False
     bot.set_chat_member_tag.assert_awaited_with(chat_id=CHAT_ID, user_id=777, tag="")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("promoted", [
+    _member(ChatMemberStatus.OWNER),
+    _member(ChatMemberStatus.ADMINISTRATOR, can_be_edited=False),
+])
+async def test_promoted_debtor_keeps_cleanup_pending_and_gets_the_mark(tag_session, promoted):
+    session, game, _, credit = tag_session
+    await sync_debtor_tags(_bot(_member()), CHAT_ID, session, game.id)
+    assert get_unmarked_debtor_ids(session, game.id) == set()
+
+    await sync_debtor_tags(_bot(promoted), CHAT_ID, session, game.id)
+
+    session.refresh(credit)
+    assert (credit.tag_applied, credit.tag_visible) == (True, False)
+    assert get_unmarked_debtor_ids(session, game.id) == {credit.user_id}
+
+    _repay(session, credit)
+    await sync_debtor_tags(_bot(promoted), CHAT_ID, session, game.id)
+    session.refresh(credit)
+    assert credit.tag_applied is True
+
+    demoted = _bot(_member(tag=DEBTOR_TAG))
+    await sync_debtor_tags(demoted, CHAT_ID, session, game.id)
+    demoted.set_chat_member_tag.assert_awaited_once_with(chat_id=CHAT_ID, user_id=777, tag="")
+    session.refresh(credit)
+    assert credit.tag_applied is False

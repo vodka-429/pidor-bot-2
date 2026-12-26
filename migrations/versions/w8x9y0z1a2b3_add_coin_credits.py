@@ -38,6 +38,7 @@ def upgrade() -> None:
         sa.Column('frozen_on', sa.Date(), nullable=True),
         sa.Column('grace_used', sa.Boolean(), nullable=False),
         sa.Column('tag_applied', sa.Boolean(), nullable=False),
+        sa.Column('tag_visible', sa.Boolean(), nullable=False),
         sa.Column('previous_tag', sqlmodel.AutoString(), nullable=True),
         sa.Column('status', sqlmodel.AutoString(), nullable=False),
         sa.Column('created_at', sa.DateTime(), nullable=False),
