@@ -47,6 +47,8 @@ gameConfig:
       double_chance_price_step: 4
       deposit_enabled: true
       roulette_same_day: true
+      credit_enabled: true
+      credit_terms: [1, 7, 14]
     "-1001392307997":
       random_start_enabled: true
       totalizator_enabled: true
