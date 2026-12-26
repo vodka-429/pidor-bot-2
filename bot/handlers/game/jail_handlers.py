@@ -237,15 +237,15 @@ async def handle_jail_bail_callback(update: Update, context: ECallbackContext):
         await query.answer(text, show_alert=True)
         return
     target_id = sentence.user_id
-    await query.answer("💸 Залог внесён")
-    await update.effective_chat.send_message(
-        JAIL_BAIL_DONE.format(
-            payer=html_escape(context.tg_user.full_username()),
-            price=sentence.bail_amount,
-            target=html_escape(jail_service.get_user_name(db, target_id)),
-        ),
-        parse_mode="HTML",
+    text = JAIL_BAIL_DONE.format(
+        payer=html_escape(context.tg_user.full_username()),
+        price=sentence.bail_amount,
+        target=html_escape(jail_service.get_user_name(db, target_id)),
     )
-    await sync_status_tags(
-        context.bot, update.effective_chat.id, db, context.game.id, user_id=target_id,
+    # Залог уже в БД: сбой одного вызова Telegram не должен отменять остальные.
+    await _try_telegram(query.answer("💸 Залог внесён"), "answer bail callback")
+    await _try_telegram(update.effective_chat.send_message(text, parse_mode="HTML"), "announce bail")
+    await _try_telegram(
+        sync_status_tags(context.bot, update.effective_chat.id, db, context.game.id, user_id=target_id),
+        "sync tag after bail",
     )

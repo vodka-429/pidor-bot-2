@@ -396,3 +396,27 @@ async def test_telegram_failures_do_not_lose_announcement_and_tag(jail):
         jail_handlers.jail_bail_callback(sentence.id)
     ]
     jail.sync.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
+    officer, challenger, other = jail.players
+    data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
+    sentence = jail.session.exec(select(JailSentence)).one()
+    jail.sync.reset_mock()
+
+    query = MagicMock()
+    query.data = jail_handlers.jail_bail_callback(sentence.id)
+    query.from_user.id = other.tg_id
+    query.answer = AsyncMock(side_effect=TelegramError("answer"))
+    send = AsyncMock(side_effect=TelegramError("send"))
+    update = SimpleNamespace(
+        callback_query=query, effective_chat=SimpleNamespace(id=CHAT_ID, send_message=send),
+    )
+    context = SimpleNamespace(db_session=jail.session, game=jail.game, tg_user=other, bot=MagicMock())
+
+    await jail_handlers.handle_jail_bail_callback.__wrapped__(update, context)
+
+    send.assert_awaited_once()
+    jail.sync.assert_awaited_once()
