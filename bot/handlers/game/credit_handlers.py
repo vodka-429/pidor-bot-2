@@ -39,6 +39,7 @@ from bot.handlers.game.text_static import (
     CREDIT_ERROR_NO_CREDIT,
     CREDIT_ERROR_NO_LIMIT,
     CREDIT_ERROR_NOT_REGISTERED,
+    CREDIT_ERROR_ONLY_INTEREST,
     CREDIT_ERROR_TOO_LATE,
     CREDIT_EXTEND_BUTTON,
     CREDIT_EXTEND_CONFIRM,
@@ -126,6 +127,7 @@ def _error_text(reason: str) -> str:
         "no_credit": CREDIT_ERROR_NO_CREDIT,
         "insufficient_funds": CREDIT_ERROR_INSUFFICIENT,
         "already_extended": CREDIT_ERROR_ALREADY_EXTENDED,
+        "only_interest": CREDIT_ERROR_ONLY_INTEREST,
         "too_late": CREDIT_ERROR_TOO_LATE,
         "overdue": CREDIT_ERROR_TOO_LATE,
     }

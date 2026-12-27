@@ -40,6 +40,7 @@ from bot.handlers.game.credit_service import (
     get_debt_left,
     get_earned_30d,
     get_issued_total,
+    get_open_credit,
     get_unmarked_debtor_ids,
     open_credit,
     repay_credit,
@@ -317,6 +318,51 @@ def test_extension_once(credit_session, env):
     assert get_debt_left(credit) == 55
     assert _total_money(session, game) == before
     assert extend_credit(session, game.id, players[0].id, TODAY)[1] == "already_extended"
+
+
+def test_extension_cannot_leave_an_open_credit_with_zero_debt(credit_session, env):
+    session, game, players = credit_session
+    player = players[0]
+    credit = _take(session, game, player)
+    _give(session, game, player, -SEED[0])
+    assert repay_credit(session, game.id, player.id, TODAY)[1] == "partial"
+    assert get_debt_left(credit) == credit.interest
+    _give(session, game, player, credit.interest)
+
+    before = _total_money(session, game)
+    success, reason, _, paid = extend_credit(session, game.id, player.id, TODAY)
+    assert (success, reason, paid) == (False, "only_interest", 0)
+    assert credit.extended_on is None
+    assert get_balance(session, game.id, player.id) == credit.interest
+    assert repay_credit(session, game.id, player.id, TODAY)[1] == "repaid"
+    assert get_credit_block(session, game.id, player.id) is None
+    assert _total_money(session, game) == before
+
+
+@pytest.mark.parametrize("new_loan", [False, True])
+def test_paid_credit_is_closed_on_draw_or_new_loan(credit_session, env, new_loan):
+    session, game, players = credit_session
+    player = players[0]
+    credit = _take(session, game, player)
+    repay_credit(session, game.id, player.id, TODAY)
+    # Состояние после продления кредита с погашенным телом в прежней версии.
+    credit.status = "open"
+    credit.closed_at = None
+    credit.extended_on = TODAY
+    session.add(credit)
+    session.commit()
+    before = _bank(session, game), get_balance(session, game.id, player.id)
+
+    assert get_open_credit(session, game.id, player.id) is None
+    assert get_credit_block(session, game.id, player.id) is None
+    if new_loan:
+        new_credit = _take(session, game, player, amount=10)
+        assert new_credit.id != credit.id
+        assert (_bank(session, game), get_balance(session, game.id, player.id)) == (before[0] - 10, before[1] + 10)
+    else:
+        assert _settle(session, game, TODAY + timedelta(days=1)) == []
+        assert (_bank(session, game), get_balance(session, game.id, player.id)) == before
+    assert credit.status == "repaid" and credit.closed_at is not None
 
 
 def test_extension_is_refused_on_due_day_and_when_overdue(credit_session, env):

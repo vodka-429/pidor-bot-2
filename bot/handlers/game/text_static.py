@@ -975,6 +975,7 @@ CREDIT_ERROR_AMOUNT = "❌ Такая сумма уже недоступна, о
 CREDIT_ERROR_NO_CREDIT = "❌ Открытого кредита нет"
 CREDIT_ERROR_INSUFFICIENT = "❌ Не хватает койнов на руках"
 CREDIT_ERROR_ALREADY_EXTENDED = "❌ Этот кредит уже продлевали"
+CREDIT_ERROR_ONLY_INTEREST = "Остались только проценты. Чтобы закрыть кредит, выбери «Погасить»."
 CREDIT_ERROR_TOO_LATE = "❌ Поздно: продлить можно только до дня списания"
 CREDIT_ERROR_GENERIC = "❌ Не получилось"
 # Запреты для должников (alert)

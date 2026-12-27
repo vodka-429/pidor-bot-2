@@ -37,6 +37,7 @@ from bot.handlers.game.text_static import (
     CREDIT_ERROR_ALREADY_EXTENDED,
     CREDIT_ERROR_ALREADY_OPEN,
     CREDIT_ERROR_DISABLED,
+    CREDIT_ERROR_ONLY_INTEREST,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
 
@@ -116,6 +117,17 @@ def test_credit_view(mocker, overdue_since, has_extend):
     assert ("Просрочка" in text) is (overdue_since is not None)
     assert f"shop_credit_r_{OWNER}" in _callbacks(keyboard)
     assert (f"shop_credit_e_{OWNER}" in _callbacks(keyboard)) is has_extend
+
+
+def test_credit_with_only_interest_left_offers_repayment_instead_of_extension(mocker):
+    credit = _credit(principal_paid=50)
+    mocker.patch.object(credit_handlers, "get_balance", return_value=5)
+
+    text, keyboard = credit_handlers.build_credit_view(MagicMock(), credit, credit.opened_date, OWNER, 7)
+
+    assert "проценты 5" in text
+    assert credit_handlers.credit_repay_callback(OWNER) in _callbacks(keyboard)
+    assert credit_handlers.credit_extend_callback(OWNER) not in _callbacks(keyboard)
 
 
 @pytest.fixture
@@ -225,6 +237,32 @@ async def test_take_handler_success_foreign_and_repeat(shop):
     second.edit_message_text.assert_not_awaited()
     assert _wallet(shop) == 150
     assert len(shop.session.exec(select(CoinCredit)).all()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_old_extension_button_cannot_charge_the_last_interest(shop, confirm):
+    await _press(
+        credit_handlers.handle_shop_credit_take_callback, shop,
+        credit_handlers.credit_take_callback(7, 50, OWNER),
+    )
+    credit = shop.session.exec(select(CoinCredit)).one()
+    credit.principal_paid = credit.principal
+    shop.session.add(credit)
+    shop.session.commit()
+    before = _wallet(shop)
+    if confirm:
+        handler = credit_handlers.handle_shop_credit_extend_confirm_callback
+        data = credit_handlers.credit_extend_confirm_callback(OWNER)
+    else:
+        handler = credit_handlers.handle_shop_credit_extend_callback
+        data = credit_handlers.credit_extend_callback(OWNER)
+
+    query = await _press(handler, shop, data)
+
+    query.answer.assert_awaited_once_with(CREDIT_ERROR_ONLY_INTEREST, show_alert=True)
+    query.edit_message_text.assert_not_awaited()
+    assert _wallet(shop) == before
 
 
 @pytest.mark.asyncio

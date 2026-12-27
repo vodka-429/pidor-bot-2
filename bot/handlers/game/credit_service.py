@@ -122,7 +122,7 @@ def get_debt_left(credit: CoinCredit) -> int:
     )
 
 
-def get_open_credit(db_session, game_id: int, user_id: int) -> Optional[CoinCredit]:
+def _open_credit_row(db_session, game_id: int, user_id: int) -> Optional[CoinCredit]:
     return db_session.exec(
         select(CoinCredit).where(
             CoinCredit.game_id == game_id,
@@ -130,6 +130,14 @@ def get_open_credit(db_session, game_id: int, user_id: int) -> Optional[CoinCred
             CoinCredit.status == CREDIT_STATUS_OPEN,
         )
     ).first()
+
+
+def get_open_credit(db_session, game_id: int, user_id: int) -> Optional[CoinCredit]:
+    """Не показывать и не блокировать игрока из-за уже оплаченного кредита."""
+    credit = _open_credit_row(db_session, game_id, user_id)
+    if credit is not None and get_debt_left(credit) == 0:
+        return None
+    return credit
 
 
 def get_credit_block(db_session, game_id: int, user_id: int) -> Optional[str]:
@@ -278,8 +286,11 @@ def open_credit(
     _lock_game(db_session, game_id)
     if get_action_block(db_session, game_id, user_id, "overdue") == "jailed":
         return False, "jailed", None
-    if get_open_credit(db_session, game_id, user_id) is not None:
-        return False, "already_open", None
+    previous = _open_credit_row(db_session, game_id, user_id)
+    if previous is not None:
+        if not _close_if_paid(db_session, previous):
+            return False, "already_open", None
+        db_session.flush()  # Освободить уникальный индекс до выдачи нового кредита.
     if amount <= 0 or amount not in c.credit_amounts or amount > c.credit_max_amount:
         return False, "invalid_amount", None
     if amount > get_earned_30d(db_session, game_id, user_id):
@@ -399,7 +410,7 @@ def get_due_on(credit: CoinCredit, today: date) -> date:
 
 
 def check_extension(credit: Optional[CoinCredit], today: date) -> str:
-    """Можно ли продлить: "success", no_credit, overdue, already_extended, too_late."""
+    """Можно ли продлить: "success", no_credit, overdue, already_extended, too_late, only_interest."""
     if credit is None:
         return "no_credit"
     if credit.overdue_since is not None:
@@ -408,6 +419,9 @@ def check_extension(credit: Optional[CoinCredit], today: date) -> str:
         return "already_extended"
     if today >= get_due_on(credit, today):
         return "too_late"
+    if credit.principal_paid >= credit.principal:
+        # Продление списало бы последние проценты и оставило открытый кредит без долга.
+        return "only_interest"
     return "success"
 
 
@@ -431,7 +445,7 @@ def extend_credit(
 
     Returns:
         (success, reason, credit, paid). Коды: no_credit, not_registered, overdue,
-        already_extended, too_late, insufficient_funds.
+        already_extended, too_late, only_interest, insufficient_funds.
     """
     if not _is_active_player(db_session, game_id, user_id):
         return False, "not_registered", None, 0
@@ -495,6 +509,10 @@ def _locked_in_duels(db_session, credit: CoinCredit, today: date, arrested: set)
 def _settle_one(
     db_session, credit: CoinCredit, today: date, pay_year: int, penalty_percent: int
 ) -> List[CreditEvent]:
+    # Старые продления могли оставить полностью оплаченный кредит открытым.
+    if _close_if_paid(db_session, credit):
+        _release_from_jail(db_session, credit.game_id, credit.user_id)
+        return []
     if not _is_active_player(db_session, credit.game_id, credit.user_id):
         if credit.frozen_on is None:
             credit.frozen_on = today
