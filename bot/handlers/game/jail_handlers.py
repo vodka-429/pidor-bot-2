@@ -9,14 +9,13 @@ from telegram.error import TelegramError
 
 from bot.app.models import JAIL_REASON_CREDIT, KVItem, TGUser
 from bot.handlers.game import jail_service
-from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.config import get_config
 from bot.handlers.game.deposit_service import get_open_deposit
 from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc
 from bot.handlers.game.telegram_title_service import sync_status_tags
 from bot.handlers.game.text_static import (
-    CREDIT_SHOP_NAME,
+    CREDIT_SHOP_DEBT_BUTTON,
     DEPOSIT_SHOP_NAME,
     JAIL_ADMIN_ANNOUNCEMENT,
     JAIL_ADMIN_BACK_BUTTON,
@@ -40,9 +39,12 @@ from bot.handlers.game.text_static import (
     JAIL_OFFICER_EMPTY,
     JAIL_OFFICER_LINE,
     JAIL_OFFICER_NOBODY,
+    JAIL_PRISONER_CREDIT,
+    JAIL_PRISONER_CREDIT_OVERDUE,
     JAIL_PRISONER_HINT_BAIL,
     JAIL_PRISONER_HINT_DEBT,
     JAIL_PRISONER_LINE,
+    JAIL_PRISONER_NET,
     JAIL_PRISONER_VIEW,
     JAIL_PRISONERS_EMPTY,
     JAIL_PRISONERS_HEADER,
@@ -163,26 +165,33 @@ def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, to
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
-def build_prisoner_view(db, game_id: int, user_id: int, owner_id: int, constants):
+def build_prisoner_view(
+    db, game_id: int, user_id: int, owner_id: int, constants, *, balance: int, active_effects: dict,
+):
     """Экран вместо магазина: (текст HTML, клавиатура) или None, если игрок не сидит."""
     sentence = jail_service.get_active_sentence(db, game_id, user_id)
     if sentence is None:
         return None
     until = as_utc(sentence.expires_at).astimezone(MOSCOW_TZ)
+    buttons = []
+    credit_info = ""
+    debt = active_effects.get("credit_debt")
+    if debt:
+        template = JAIL_PRISONER_CREDIT_OVERDUE if active_effects["credit_overdue"] else JAIL_PRISONER_CREDIT
+        credit_info = template.format(left=debt, due=html_escape(active_effects["credit_due"]))
+        credit_info += JAIL_PRISONER_NET.format(net=balance - debt)
+        buttons.append((CREDIT_SHOP_DEBT_BUTTON.format(left=debt), "credit"))
     text = JAIL_PRISONER_VIEW.format(
         reason=JAIL_REASON_TEXT[sentence.reason],
         until=f"{until:%d.%m %H:%M}",
-        balance=get_balance(db, game_id, user_id),
+        balance=balance,
+        credit_info=credit_info,
     )
     if sentence.reason == JAIL_REASON_CREDIT:
         text += JAIL_PRISONER_HINT_DEBT
     else:
         text += JAIL_PRISONER_HINT_BAIL.format(price=constants.jail_bail_price)
 
-    from bot.handlers.game import credit_service
-    buttons = []
-    if credit_service.get_open_credit(db, game_id, user_id) is not None:
-        buttons.append((CREDIT_SHOP_NAME, "credit"))
     if get_open_deposit(db, game_id, user_id) is not None:
         buttons.append((DEPOSIT_SHOP_NAME, "deposit"))
     if constants.totalizator_enabled:

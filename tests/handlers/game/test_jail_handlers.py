@@ -11,6 +11,7 @@ from telegram.error import TelegramError
 
 from bot.app.models import (
     ChatBank,
+    CoinCredit,
     CoinDuel,
     Game,
     GamePlayer,
@@ -234,17 +235,56 @@ async def test_bail_from_jail_view_refreshes_prisoners_and_keeps_the_shop_owner(
 def test_prisoner_view_replaces_shop(jail):
     officer, challenger, _ = jail.players
     args = (jail.session, jail.game.id, challenger.id, challenger.tg_id, jail.config.constants)
-    assert jail_handlers.build_prisoner_view(*args) is None
+    assert jail_handlers.build_prisoner_view(*args, balance=50, active_effects={}) is None
 
     jail.session.add(JailSentence(
         game_id=jail.game.id, user_id=challenger.id, officer_id=officer.id, reason="duel",
         jailed_on=date(2026, 6, 17), expires_at=FAR,
     ))
     jail.session.commit()
-    text, markup = jail_handlers.build_prisoner_view(*args)
+    text, markup = jail_handlers.build_prisoner_view(*args, balance=50, active_effects={})
 
     assert "Ты сидишь" in text
+    assert "Запустить /pidor можно" in text
+    assert "на свободе и без просрочки" in text
+    assert "Без долга" not in text
     assert _callbacks(markup) == [f"shop_bank_{challenger.tg_id}", f"shop_jail_{challenger.tg_id}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["credit", "admin"])
+async def test_prisoner_shop_shows_remaining_debt_even_if_new_loans_are_disabled(jail, mocker, reason):
+    officer, player, _ = jail.players
+    today = NOW.date()
+    overdue = reason == "credit"
+    due = today - timedelta(days=1) if overdue else today + timedelta(days=2)
+    jail.session.add(CoinCredit(
+        game_id=jail.game.id, user_id=player.id, rate_bp=1400, term_days=7,
+        principal=50, interest=5, principal_paid=2, opened_date=due - timedelta(days=7),
+        due_on=due, overdue_since=due if overdue else None,
+    ))
+    jail.session.add(JailSentence(
+        game_id=jail.game.id, user_id=player.id, officer_id=officer.id, reason=reason,
+        jailed_on=today, expires_at=FAR,
+    ))
+    jail.session.commit()
+    mocker.patch("bot.handlers.game.config.get_config", return_value=jail.config)
+    mocker.patch.object(commands, "current_datetime", return_value=NOW)
+    send = AsyncMock()
+    update = SimpleNamespace(effective_chat=SimpleNamespace(id=CHAT_ID, send_message=send))
+    context = SimpleNamespace(db_session=jail.session, game=jail.game, tg_user=player)
+
+    await commands.pidorshop_cmd(update, context)
+
+    view = send.call_args.kwargs
+    assert view["parse_mode"] == "HTML"
+    assert "Баланс: 50" in view["text"] and "Без долга: -3" in view["text"]
+    assert ("Просрочка: 53" if overdue else "В долг: 53") in view["text"]
+    assert ("Погасишь долг" in view["text"]) is overdue
+    assert ("залог" in view["text"]) is not overdue
+    button = next(b for row in view["reply_markup"].inline_keyboard for b in row
+                  if b.callback_data == f"shop_credit_{player.tg_id}")
+    assert "Долг · 53" in button.text
 
 
 @pytest.fixture

@@ -1711,7 +1711,7 @@ async def pidorshop_cmd(update: Update, context: GECallbackContext):
     from bot.handlers.game.jail_handlers import build_prisoner_view
     prisoner = build_prisoner_view(
         context.db_session, context.game.id, context.tg_user.id, context.tg_user.tg_id,
-        config.constants,
+        config.constants, balance=balance, active_effects=active_effects,
     )
     if prisoner is not None:
         await update.effective_chat.send_message(
@@ -3247,7 +3247,7 @@ async def handle_shop_predict_cancel_callback(update: Update, context: GECallbac
     from bot.handlers.game.jail_handlers import build_prisoner_view
     prisoner = build_prisoner_view(
         context.db_session, context.game.id, context.tg_user.id, context.tg_user.tg_id,
-        get_config(update.effective_chat.id).constants,
+        config.constants, balance=balance, active_effects=active_effects,
     )
     if prisoner is not None:
         await query.answer("❌ Предсказание отменено")
@@ -3334,7 +3334,7 @@ async def handle_shop_back_callback(update: Update, context: GECallbackContext):
     from bot.handlers.game.jail_handlers import build_prisoner_view
     prisoner = build_prisoner_view(
         context.db_session, context.game.id, context.tg_user.id, context.tg_user.tg_id,
-        get_config(update.effective_chat.id).constants,
+        config.constants, balance=balance, active_effects=active_effects,
     )
     if prisoner is not None:
         await query.answer()
