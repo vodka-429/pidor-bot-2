@@ -281,6 +281,20 @@ def get_stake_options(challenger_balance: int, min_stake: int, max_stake: int) -
     ]
 
 
+def get_challenger_block(db_session, game_id: int, user_id: int) -> Optional[str]:
+    """Проверка роли вызывающего для всех экранов и самой покупки."""
+    from bot.handlers.game import jail_service
+    from bot.handlers.game.credit_service import get_action_block
+
+    block = get_action_block(db_session, game_id, user_id, "overdue")
+    if block is not None:
+        return block
+    officer = jail_service.get_officer(db_session, game_id)
+    if officer is not None and officer.user_id == user_id:
+        return "officer"
+    return None
+
+
 def create_duel(
     db_session,
     game_id: int,
@@ -308,14 +322,9 @@ def create_duel(
 
     if not _is_active_player(db_session, game_id, challenger_id):
         return False, "not_registered", None
-    from bot.handlers.game import jail_service
-    from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, challenger_id, "overdue")
+    block = get_challenger_block(db_session, game_id, challenger_id)
     if block is not None:
         return False, block, None
-    officer = jail_service.get_officer(db_session, game_id)
-    if officer is not None and officer.user_id == challenger_id:
-        return False, "officer", None
     if not _is_active_player(db_session, game_id, target_id):
         return False, "target_not_richer", None
 

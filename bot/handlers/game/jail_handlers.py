@@ -23,6 +23,7 @@ from bot.handlers.game.text_static import (
     JAIL_ADMIN_BUTTON,
     JAIL_ADMIN_CONFIRM_BUTTON,
     JAIL_ADMIN_NOBODY,
+    JAIL_ADMIN_NEXT_DATE,
     JAIL_ADMIN_SCREEN,
     JAIL_ANNOUNCEMENT,
     JAIL_ANNOUNCEMENT_BAIL,
@@ -153,7 +154,11 @@ def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, to
                     callback_data=jail_put_callback(candidate.user_id, candidate.reason, owner_id),
                 )])
     if not constants.jail_admin_usernames or _is_listed(constants, username):
-        rows.append([InlineKeyboardButton(JAIL_ADMIN_BUTTON, callback_data=jail_admin_callback(owner_id))])
+        next_date = jail_service.get_admin_arrest_next_date(db, game_id, today)
+        if next_date is None:
+            rows.append([InlineKeyboardButton(JAIL_ADMIN_BUTTON, callback_data=jail_admin_callback(owner_id))])
+        else:
+            lines.extend(["", JAIL_ADMIN_NEXT_DATE.format(date=f"{next_date:%d.%m.%Y}")])
     rows.append([_back_button(owner_id)])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 

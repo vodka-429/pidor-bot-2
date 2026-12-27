@@ -23,14 +23,15 @@ from bot.app.models import (
     TGUser,
     Totalizator,
 )
-from bot.handlers.game import commands, economy_pilot_handlers, jail_handlers
+from bot.handlers.game import commands, duel_handlers, economy_pilot_handlers, jail_handlers
 from bot.handlers.game.config import ChatConfig, GameConstants
-from bot.handlers.game.shop_helpers import parse_shop_callback_data
+from bot.handlers.game.shop_helpers import format_shop_help_message, parse_shop_callback_data
 from bot.handlers.game.text_static import (
     JAIL_BLOCKED,
     JAIL_ERROR_ADMIN_COOLDOWN,
     JAIL_ERROR_ADMIN_LIMIT,
     JAIL_ERRORS,
+    JAIL_OFFICER_NO_DUEL,
     JAIL_TITLE_BLOCKED,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
@@ -102,6 +103,44 @@ def test_callback_formats():
     assert re.match(r'^jail_put_\d+_(duel|credit)_\d+$', jail_handlers.jail_put_callback(1, "duel", 2))
     assert re.match(r'^jail_bail_\d+$', jail_handlers.jail_bail_callback(3))
     assert parse_shop_callback_data(jail_handlers.jail_callback(5)) == ("jail", 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [0, 1])
+async def test_shop_explains_the_duel_restriction_only_to_the_officer(jail, mocker, index):
+    jail.config.constants.duel_enabled = True
+    mocker.patch("bot.handlers.game.config.get_config", return_value=jail.config)
+    mocker.patch("bot.handlers.game.shop_service.get_config", return_value=jail.config)
+    mocker.patch("bot.handlers.game.cbr_service.calculate_commission_percent", return_value=14)
+    mocker.patch.object(commands, "current_datetime", return_value=NOW)
+    player = jail.players[index]
+    send = AsyncMock()
+    update = SimpleNamespace(effective_chat=SimpleNamespace(id=CHAT_ID, send_message=send))
+    context = SimpleNamespace(db_session=jail.session, game=jail.game, tg_user=player)
+
+    await commands.pidorshop_cmd(update, context)
+
+    menu = send.call_args.kwargs
+    button = next(
+        button for row in menu["reply_markup"].inline_keyboard for button in row
+        if button.callback_data == duel_handlers.duel_callback(player.tg_id)
+    )
+    assert ("Ты участковый" in menu["text"]) is (index == 0)
+    assert ("🔒" in button.text) is (index == 0)
+    assert "сам не может вызвать" in format_shop_help_message(CHAT_ID)
+
+
+@pytest.mark.asyncio
+async def test_officer_cannot_continue_from_old_target_keyboard(jail, mocker):
+    jail.config.constants.duel_enabled = True
+    mocker.patch.object(duel_handlers, "get_config", return_value=jail.config)
+    officer, target, _ = jail.players
+    query, _ = await _press(
+        duel_handlers.handle_shop_duel_target_callback, jail,
+        duel_handlers.duel_target_callback(target.id, officer.tg_id), officer,
+    )
+    query.answer.assert_awaited_once_with(JAIL_OFFICER_NO_DUEL, show_alert=True)
+    query.edit_message_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -569,6 +608,24 @@ async def test_admin_arrest_flow(jail):
     )
     send.assert_not_awaited()
     assert len(jail.session.exec(select(JailSentence)).all()) == 2
+
+
+@pytest.mark.asyncio
+async def test_jail_view_replaces_admin_arrest_with_next_date_only_for_listed_admin(jail):
+    admin, target, other = jail.players
+    jail.config.constants.jail_admin_usernames = [admin.username]
+    await _open(jail, admin)
+    await _toggle(jail, admin, target)
+    await _confirm(jail, admin)
+
+    for player in (admin, other):
+        text, keyboard = jail_handlers.build_jail_view(
+            jail.session, jail.game.id, player.id, player.tg_id, jail.config.constants,
+            NOW.date(), username=player.username,
+        )
+        assert jail_handlers.jail_admin_callback(player.tg_id) not in _callbacks(keyboard)
+        next_date = NOW.date() + timedelta(days=jail.config.constants.jail_admin_cooldown_days)
+        assert (f"{next_date:%d.%m}" in text) is (player == admin)
 
 
 @pytest.mark.asyncio

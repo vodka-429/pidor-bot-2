@@ -144,6 +144,8 @@ def create_shop_keyboard(owner_user_id: int, chat_id: int, active_effects: dict 
         if item['callback_data'] == 'shop_credit' and active_effects and active_effects.get('credit_debt'):
             from bot.handlers.game.text_static import CREDIT_SHOP_DEBT_BUTTON
             button_text = CREDIT_SHOP_DEBT_BUTTON.format(left=active_effects['credit_debt'])
+        elif item['callback_data'] == 'shop_duel' and active_effects and active_effects.get('is_officer'):
+            button_text = f"🔒 {item['short_name']}"
         elif is_active:
             button_text = f"✅ {item['short_name']} · {item['price']} 🪙"
         elif is_cooldown:
@@ -446,6 +448,12 @@ def format_shop_menu_message(balance: int, chat_id: int, user_name: str = None, 
 
     statuses = []
     if active_effects:
+        if active_effects.get('is_officer'):
+            from bot.handlers.game.config import get_config
+            status = "👮 Ты участковый."
+            if get_config(chat_id).constants.duel_enabled:
+                status += " Тебя могут вызвать на дуэль, но ты не можешь начать её сам."
+            statuses.append(escape_markdown2(status))
         if active_effects.get('immunity_active'):
             date = escape_markdown2(active_effects.get('immunity_date', ''))
             statuses.append(f"🛡 Защита активна на {date}")

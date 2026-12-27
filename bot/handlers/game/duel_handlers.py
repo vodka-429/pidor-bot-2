@@ -6,7 +6,6 @@ from html import escape as html_escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 
 from bot.app.models import TGUser
-from bot.handlers.game import jail_service
 from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.coin_service import get_balances
 from bot.handlers.game.config import get_config
@@ -18,6 +17,7 @@ from bot.handlers.game.duel_service import (
     create_duel,
     format_leverage,
     format_police_announcement_html,
+    get_challenger_block,
     get_challenger_duel_today,
     get_duel_player_ids,
     get_duel_target_day,
@@ -126,6 +126,15 @@ def _duel_error_text(reason: str, target: TGUser = None, min_stake: int = 2) -> 
     return messages.get(reason, DUEL_ERROR_GENERIC)
 
 
+async def _reject_blocked_challenger(query, context: ECallbackContext) -> bool:
+    block = get_challenger_block(context.db_session, context.game.id, context.tg_user.id)
+    if block is None:
+        return False
+    logger.info("Duel menu blocked: game=%s user=%s reason=%s", context.game.id, context.tg_user.id, block)
+    await query.answer(_duel_error_text(block), show_alert=True)
+    return True
+
+
 @ensure_game
 async def handle_shop_duel_callback(update: Update, context: ECallbackContext):
     """Кнопка «Раз на раз»: выбор цели среди тех, кто богаче."""
@@ -140,9 +149,7 @@ async def handle_shop_duel_callback(update: Update, context: ECallbackContext):
         return
 
     db = context.db_session
-    officer = jail_service.get_officer(db, context.game.id)
-    if officer is not None and officer.user_id == context.tg_user.id:
-        await query.answer(JAIL_OFFICER_NO_DUEL, show_alert=True)
+    if await _reject_blocked_challenger(query, context):
         return
     today = _today(current_datetime())
     fight_year, fight_day = get_duel_target_day(db, context.game.id, today, c.duel_same_day)
@@ -202,6 +209,8 @@ async def handle_shop_duel_target_callback(update: Update, context: ECallbackCon
         return
 
     db = context.db_session
+    if await _reject_blocked_challenger(query, context):
+        return
     today = _today(current_datetime())
     target = db.get(TGUser, target_id)
     if target is None:

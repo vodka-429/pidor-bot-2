@@ -1042,6 +1042,7 @@ JAIL_PRISONER_HINT_BAIL = "\nДругой игрок может внести з�
 JAIL_PRISONER_HINT_DEBT = "\nПогасишь долг целиком - выйдешь сразу."
 
 JAIL_ADMIN_BUTTON = "⚖️ Админский арест"
+JAIL_ADMIN_NEXT_DATE = "⚖️ Следующий админский арест доступен с {date} МСК."
 JAIL_ADMIN_SCREEN = (
     "⚖️ <b>Админский арест</b>\n"
     "Отметь от 1 до {max} игроков и жми «Посадить».\n"
