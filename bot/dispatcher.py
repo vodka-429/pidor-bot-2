@@ -178,7 +178,10 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_predict_cancel_callback, pattern=r'^shop_cancel_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_transfer_callback, pattern=r'^shop_transfer_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_transfer_select_callback, pattern=r'^shop_transfer_select_\d+_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_transfer_amount_callback, pattern=r'^shop_transfer_amount_\d+_\d+_\d+$'))
+    application.add_handler(CallbackQueryHandler(
+        handle_shop_transfer_amount_callback,
+        pattern=r'^(?:shop_pay_\d+_\d+_\d+_\d+|shop_transfer_amount_\d+_\d+_\d+)$',
+    ))
     application.add_handler(CallbackQueryHandler(handle_shop_bank_callback, pattern=r'^shop_bank_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_help_callback, pattern=r'^shop_help_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_achievements_callback, pattern=r'^shop_achievements_\d+$'))

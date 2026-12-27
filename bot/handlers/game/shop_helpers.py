@@ -335,7 +335,9 @@ def create_double_chance_keyboard(
     return InlineKeyboardMarkup(keyboard)
 
 
-def create_transfer_amount_keyboard(balance: int, receiver_id: int, owner_user_id: int, chat_id: int) -> InlineKeyboardMarkup:
+def create_transfer_amount_keyboard(
+    balance: int, receiver_id: int, owner_user_id: int, chat_id: int, *, commission_percent: float,
+) -> InlineKeyboardMarkup:
     """
     Создаёт клавиатуру для выбора суммы передачи.
 
@@ -344,10 +346,12 @@ def create_transfer_amount_keyboard(balance: int, receiver_id: int, owner_user_i
         receiver_id: ID получателя (внутренний ID БД)
         owner_user_id: Telegram ID владельца магазина
         chat_id: ID чата для получения конфигурации
+        commission_percent: Ставка с экрана выбора суммы
 
     Returns:
         InlineKeyboardMarkup с кнопками выбора суммы
     """
+    from bot.handlers.game.cbr_service import calculate_commission_amount
     from bot.handlers.game.config import get_config
 
     # Получаем конфигурацию для чата
@@ -372,21 +376,14 @@ def create_transfer_amount_keyboard(balance: int, receiver_id: int, owner_user_i
         (balance, "100%")
     ]
 
-    row = []
     for amount, label in amounts:
         if amount >= config.constants.transfer_min_amount:
-            callback_data = f"shop_transfer_amount_{receiver_id}_{amount}_{owner_user_id}"
-            button = InlineKeyboardButton(
-                text=f"{amount} 💰 ({label})",
-                callback_data=callback_data
-            )
-            row.append(button)
-            if len(row) >= 2:
-                keyboard.append(row)
-                row = []
-
-    if row:
-        keyboard.append(row)
+            fee = calculate_commission_amount(amount, commission_percent=commission_percent)
+            if fee < amount:
+                keyboard.append([InlineKeyboardButton(
+                    text=f"{amount} 💰 ({label}) → {amount - fee} 💰",
+                    callback_data=f"shop_pay_{receiver_id}_{amount}_{owner_user_id}_{fee}",
+                )])
 
     # Кнопка "Назад"
     keyboard.append([InlineKeyboardButton(

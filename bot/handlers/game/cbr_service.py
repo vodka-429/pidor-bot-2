@@ -199,7 +199,7 @@ def calculate_commission_percent() -> float:
     return get_key_rate()
 
 
-def calculate_commission_amount(price: int) -> int:
+def calculate_commission_amount(price: int, *, commission_percent: Optional[float] = None) -> int:
     """
     Рассчитать сумму комиссии для конкретной цены.
 
@@ -208,6 +208,7 @@ def calculate_commission_amount(price: int) -> int:
 
     Args:
         price: Цена покупки в койнах
+        commission_percent: Одна ставка для всех вариантов на экране. По умолчанию берётся текущая.
 
     Returns:
         Сумма комиссии в койнах (минимум MIN_COMMISSION)
@@ -221,7 +222,8 @@ def calculate_commission_amount(price: int) -> int:
     if price <= 0:
         raise ValueError("Price must be positive")
 
-    commission_percent = calculate_commission_percent()
+    if commission_percent is None:
+        commission_percent = calculate_commission_percent()
     commission = int(price * commission_percent / 100)
 
     # Применяем минимальную комиссию

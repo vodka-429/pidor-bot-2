@@ -2,7 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import AcceptedGiftTypes, Chat, ChatFullInfo, Message, MessageEntity, Update, User
+from telegram import AcceptedGiftTypes, CallbackQuery, Chat, ChatFullInfo, Message, MessageEntity, Update, User
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import (
     Application, CallbackContext, CommandHandler, ContextTypes, ExtBot,
@@ -11,7 +11,7 @@ from telegram.ext import (
 
 from bot.command_handler import AliasCommandHandler, load_bot_username_aliases
 from bot.dispatcher import init_dispatcher
-from bot.handlers.game.commands import current_datetime
+from bot.handlers.game.commands import current_datetime, handle_shop_transfer_amount_callback
 from bot.handlers.game.config import ChatConfig, GameConstants
 
 
@@ -70,6 +70,15 @@ def handler_for(application, command):
         handler for handler in application.handlers[0]
         if isinstance(handler, CommandHandler) and command in handler.commands
     )
+
+
+@pytest.mark.parametrize('data', ['shop_transfer_amount_2_43_456', 'shop_pay_2_43_456_6'])
+def test_transfer_buttons_route_to_the_payment_handler(application, data):
+    query = CallbackQuery(id='1', from_user=User(id=456, first_name='Player', is_bot=False),
+                          chat_instance='chat', data=data)
+    update = Update(1, callback_query=query)
+    matches = [handler.callback for handler in application.handlers[0] if handler.check_update(update)]
+    assert matches == [handle_shop_transfer_amount_callback]
 
 
 @pytest.mark.parametrize('suffix', [

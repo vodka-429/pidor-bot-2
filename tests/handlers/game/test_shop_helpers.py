@@ -380,7 +380,7 @@ def test_create_transfer_amount_keyboard():
     owner_user_id = 123456
     chat_id = -1001392307997
 
-    keyboard = create_transfer_amount_keyboard(balance, receiver_id, owner_user_id, chat_id)
+    keyboard = create_transfer_amount_keyboard(balance, receiver_id, owner_user_id, chat_id, commission_percent=14)
 
     # Verify structure
     assert isinstance(keyboard, InlineKeyboardMarkup)
@@ -403,10 +403,10 @@ def test_create_transfer_amount_keyboard():
     assert any("⬅️ Назад" in text for text in button_texts)
 
     # Verify callback_data format
-    assert any("shop_transfer_amount_2_25_123456" in cd for cd in callback_data_list)
-    assert any("shop_transfer_amount_2_50_123456" in cd for cd in callback_data_list)
-    assert any("shop_transfer_amount_2_75_123456" in cd for cd in callback_data_list)
-    assert any("shop_transfer_amount_2_100_123456" in cd for cd in callback_data_list)
+    assert "shop_pay_2_25_123456_3" in callback_data_list
+    assert "shop_pay_2_50_123456_7" in callback_data_list
+    assert "shop_pay_2_75_123456_10" in callback_data_list
+    assert "shop_pay_2_100_123456_14" in callback_data_list
     assert any("shop_back_123456" in cd for cd in callback_data_list)
 
 
@@ -421,7 +421,7 @@ def test_create_transfer_amount_keyboard_small_balance():
     owner_user_id = 654321
     chat_id = -1001392307997
 
-    keyboard = create_transfer_amount_keyboard(balance, receiver_id, owner_user_id, chat_id)
+    keyboard = create_transfer_amount_keyboard(balance, receiver_id, owner_user_id, chat_id, commission_percent=14)
 
     # Verify structure
     assert isinstance(keyboard, InlineKeyboardMarkup)
@@ -433,11 +433,8 @@ def test_create_transfer_amount_keyboard_small_balance():
 
     button_texts = [button.text for button in all_buttons]
 
-    # Only 50% (2) and 100% (5) should be present (25% = 1, 75% = 3)
-    # Actually 75% = 3 should also be present
-    assert any("2 💰 (50%)" in text for text in button_texts)
-    assert any("3 💰 (75%)" in text for text in button_texts)
-    assert any("5 💰 (100%)" in text for text in button_texts)
+    # 25% is below the minimum. The other options each pay the minimum fee.
+    assert button_texts[:-1] == ["2 💰 (50%) → 1 💰", "3 💰 (75%) → 2 💰", "5 💰 (100%) → 4 💰"]
 
     # Verify back button
     assert any("⬅️ Назад" in text for text in button_texts)

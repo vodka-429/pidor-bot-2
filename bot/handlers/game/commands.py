@@ -2804,6 +2804,7 @@ async def handle_give_coins_callback(update: Update, context: GECallbackContext)
 async def handle_shop_transfer_callback(update: Update, context: GECallbackContext):
     """Обработчик кнопки 'Передать койны' в магазине"""
     from bot.handlers.game.shop_helpers import parse_shop_callback_data, create_double_chance_keyboard
+    from bot.handlers.game.cbr_service import calculate_commission_percent
     from bot.handlers.game.text_static import SHOP_ERROR_NOT_YOUR_SHOP, get_transfer_messages
     from bot.handlers.game.config import get_config
 
@@ -2839,7 +2840,9 @@ async def handle_shop_transfer_callback(update: Update, context: GECallbackConte
 
     # Получаем конфигурацию и сообщения
     config = get_config(update.effective_chat.id)
-    transfer_msgs = get_transfer_messages(config)
+    if not config.constants.transfer_enabled:
+        await query.answer("Переводы отключены в этом чате", show_alert=True)
+        return
 
     # Получаем список игроков из игры, исключая отправителя
     players = [p for p in get_active_players(context.db_session, context.game.id) if p.id != context.tg_user.id]
@@ -2851,6 +2854,7 @@ async def handle_shop_transfer_callback(update: Update, context: GECallbackConte
 
     # Создаём клавиатуру с игроками (используем create_double_chance_keyboard для единообразия)
     keyboard = create_double_chance_keyboard(players, owner_user_id=context.tg_user.tg_id, callback_prefix="shop_transfer_select")
+    transfer_msgs = get_transfer_messages(config, calculate_commission_percent())
 
     # Отправляем сообщение с выбором получателя
     try:
@@ -2869,8 +2873,8 @@ async def handle_shop_transfer_callback(update: Update, context: GECallbackConte
 @ensure_game
 async def handle_shop_transfer_select_callback(update: Update, context: GECallbackContext):
     """Обработчик выбора получателя — показывает клавиатуру с выбором суммы"""
-    from bot.handlers.game.shop_helpers import create_transfer_amount_keyboard
-    from bot.handlers.game.text_static import SHOP_ERROR_NOT_YOUR_SHOP, get_transfer_messages
+    from bot.handlers.game.credit_service import get_action_block, get_block_text
+    from bot.handlers.game.text_static import SHOP_ERROR_NOT_YOUR_SHOP
     from bot.handlers.game.config import get_config
 
     query = update.callback_query
@@ -2903,34 +2907,49 @@ async def handle_shop_transfer_select_callback(update: Update, context: GECallba
         await query.answer(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
         return
 
-    # Получаем конфигурацию и сообщения
-    config = get_config(update.effective_chat.id)
-    transfer_msgs = get_transfer_messages(config)
-
-    # Получаем баланс отправителя
-    balance = get_balance(context.db_session, context.game.id, context.tg_user.id)
-
-    if balance < 2:  # TRANSFER_MIN_AMOUNT
-        await query.answer("❌ Недостаточно койнов для передачи (минимум 2)", show_alert=True)
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    if block is not None:
+        await query.answer(get_block_text(block), show_alert=True)
         return
 
-    # Получаем имя получателя
+    config = get_config(update.effective_chat.id)
+    balance = get_balance(context.db_session, context.game.id, context.tg_user.id)
+    await _show_transfer_amounts(update, context, config, receiver_id, balance)
+
+
+async def _show_transfer_amounts(update, context, config, receiver_id: int, balance: int, *, refresh=False):
+    """Показать суммы отправки и получения, рассчитанные по одной ставке."""
+    from bot.handlers.game.cbr_service import calculate_commission_percent
+    from bot.handlers.game.shop_helpers import create_transfer_amount_keyboard
+    from bot.handlers.game.text_static import get_transfer_messages
+
+    query = update.callback_query
+    if not config.constants.transfer_enabled:
+        await query.answer("Переводы отключены в этом чате", show_alert=True)
+        return
+    minimum = config.constants.transfer_min_amount
+    if balance < minimum:
+        await query.answer(f"❌ Недостаточно койнов для передачи (минимум {minimum})", show_alert=True)
+        return
+
     receiver = context.db_session.query(TGUser).filter_by(id=receiver_id).one()
-    receiver_name = escape_markdown2(receiver.full_username())
-
-    # Создаём клавиатуру с выбором суммы
-    keyboard = create_transfer_amount_keyboard(balance, receiver_id, context.tg_user.tg_id, update.effective_chat.id)
-
+    rate = calculate_commission_percent()
+    transfer_msgs = get_transfer_messages(config, rate)
+    keyboard = create_transfer_amount_keyboard(
+        balance, receiver_id, context.tg_user.tg_id, update.effective_chat.id, commission_percent=rate,
+    )
+    if refresh:
+        await query.answer("Условия перевода обновились. Койны не списаны. Выбери сумму заново.", show_alert=True)
+    else:
+        await query.answer()
     await query.edit_message_text(
         text=transfer_msgs['select_amount'].format(
-            receiver_name=receiver_name,
+            receiver_name=escape_markdown2(receiver.full_username()),
             balance=format_number(balance)
         ),
         parse_mode="MarkdownV2",
         reply_markup=keyboard
     )
-    await query.answer()
-
     logger.info(f"Showed transfer amount selection for user {context.tg_user.id}, receiver {receiver_id}")
 
 
@@ -2938,7 +2957,7 @@ async def handle_shop_transfer_select_callback(update: Update, context: GECallba
 async def handle_shop_transfer_amount_callback(update: Update, context: GECallbackContext):
     """Обработчик выбора суммы для передачи койнов"""
     from bot.handlers.game.transfer_service import (
-        can_transfer, execute_transfer, get_or_create_chat_bank
+        TransferCommissionChanged, can_transfer, execute_transfer, get_or_create_chat_bank
     )
     from bot.handlers.game.text_static import SHOP_ERROR_NOT_YOUR_SHOP, get_transfer_messages
     from bot.handlers.game.config import get_config
@@ -2952,15 +2971,14 @@ async def handle_shop_transfer_amount_callback(update: Update, context: GECallba
     logger.info(f"Shop transfer amount callback from user {query.from_user.id}")
     logger.info(f"Callback data: {query.data}")
 
-    # Парсим callback_data: shop_transfer_amount_{receiver_id}_{amount}_{owner_user_id}
+    # Старые кнопки обещали фиксированные 10% и не содержат показанную комиссию.
     try:
         parts = query.data.split('_')
-        if len(parts) < 5:
-            raise ValueError(f"Invalid callback_data format: {query.data}")
-
-        owner_user_id = int(parts[-1])
-        amount = int(parts[-2])
-        receiver_id = int(parts[-3])
+        if parts[:2] == ["shop", "pay"]:
+            receiver_id, amount, owner_user_id, expected_commission = map(int, parts[2:])
+        else:
+            receiver_id, amount, owner_user_id = map(int, parts[3:])
+            expected_commission = None
 
         logger.info(f"Parsed callback: receiver_id={receiver_id}, amount={amount}, owner_user_id={owner_user_id}")
     except (ValueError, IndexError) as e:
@@ -3003,12 +3021,20 @@ async def handle_shop_transfer_amount_callback(update: Update, context: GECallba
         await query.answer(f"❌ Недостаточно койнов! Баланс: {balance}", show_alert=True)
         return
 
-    # Выполняем перевод
-    amount_sent, amount_received, commission = execute_transfer(
-        context.db_session, context.game.id,
-        context.tg_user.id, receiver_id,
-        amount, cur_year, cur_day
-    )
+    if (
+        expected_commission is None or amount < config.constants.transfer_min_amount
+        or not config.constants.transfer_enabled
+    ):
+        await _show_transfer_amounts(update, context, config, receiver_id, balance, refresh=True)
+        return
+    try:
+        amount_sent, amount_received, commission = execute_transfer(
+            context.db_session, context.game.id, context.tg_user.id, receiver_id,
+            amount, cur_year, cur_day, expected_commission=expected_commission,
+        )
+    except TransferCommissionChanged:
+        await _show_transfer_amounts(update, context, config, receiver_id, balance, refresh=True)
+        return
 
     # Получаем обновлённые балансы
     sender_balance = get_balance(context.db_session, context.game.id, context.tg_user.id)

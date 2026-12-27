@@ -149,6 +149,9 @@ def test_full_cycle_with_custom_prices(custom_config_file, reset_global_config):
         assert "3" in rules  # prediction_price
         assert "10" in rules  # reroll_price
         assert "25" in rules  # prediction_reward
+        assert "ключевой ставке" in rules and "10%" not in rules
+        assert "/pidorshop → Перевод" in rules and "/pidortransfer" not in rules
+        assert "/pidorules" in rules and "/pidorrules" not in rules
 
 
 @pytest.mark.integration
@@ -405,7 +408,9 @@ def test_transfer_button_not_shown_when_disabled(feature_flags_config_file, rese
         assert config.constants.transfer_enabled is False
 
         # Create transfer keyboard - should return keyboard with only back button when disabled
-        keyboard = create_transfer_amount_keyboard(balance=100, receiver_id=123, owner_user_id=456, chat_id=-1001392307997)
+        keyboard = create_transfer_amount_keyboard(
+            balance=100, receiver_id=123, owner_user_id=456, chat_id=-1001392307997, commission_percent=14,
+        )
 
         # Should have only back button when transfer is disabled
         total_buttons = sum(len(row) for row in keyboard.inline_keyboard)

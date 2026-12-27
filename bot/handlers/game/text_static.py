@@ -422,12 +422,13 @@ def get_reroll_messages(config) -> dict:
     }
 
 
-def get_transfer_messages(config) -> dict:
+def get_transfer_messages(config, commission_percent: float | None = None) -> dict:
     """
     Генерирует сообщения о переводах с актуальными параметрами из конфигурации.
 
     Args:
         config: ChatConfig с константами для конкретного чата
+        commission_percent: Ставка на экране выбора получателя или суммы
 
     Returns:
         dict: Словарь с сообщениями о переводах
@@ -437,28 +438,33 @@ def get_transfer_messages(config) -> dict:
     if not isinstance(config, ChatConfig):
         raise TypeError(f"Expected ChatConfig, got {type(config)}")
 
+    from bot.utils import escape_markdown2
+
     c = config.constants
+    rate = "по ключевой ставке ЦБ РФ" if commission_percent is None else escape_markdown2(f"{commission_percent:g}%")
+    fee_note = f"_Из суммы перевода в банк чата уйдёт комиссия {rate}, минимум 1 койн\\._"
 
     return {
         'select_player': f"""💸 *Выберите получателя*
 
-Кому вы хотите передать койны\?
+Кому вы хотите передать койны\\?
 
-_Комиссия: 10% \\(минимум 1 койн\\)_
-_Минимальная сумма: {c.transfer_min_amount} койна_""",
-        'select_amount': """💸 *Выберите сумму перевода*
+{fee_note}
+_Минимальная сумма: {c.transfer_min_amount} 🪙_""",
+        'select_amount': f"""💸 *Выберите сумму перевода*
 
-👤 Получатель: {receiver_name}
-💰 Ваш баланс: {balance} 💰
+👤 Получатель: {{receiver_name}}
+💰 Ваш баланс: {{balance}} 💰
 
-_Комиссия 10% пойдёт в банк чата_""",
+{fee_note}
+Слева сумма списания, справа — сколько придёт\\.""",
         'enter_amount': f"""💸 *Введите сумму перевода*
 
 Получатель: *{{receiver_name}}*
 
 Введите сумму койнов для перевода \\(минимум {c.transfer_min_amount}\\):
 
-_Комиссия 10% пойдёт в банк чата_""",
+{fee_note}""",
         'success': """💸 *Перевод выполнен\\!*
 
 👤 Отправитель: {sender_name}
@@ -618,9 +624,9 @@ def get_rules_message(config) -> str:
 • Можно использовать один раз в день
 • Таймаут кнопки: {c.reroll_timeout_minutes} минут
 
-💸 *Переводы \\(/pidortransfer\\):*
-• Минимальная сумма: {c.transfer_min_amount} койна
-• Комиссия: 10% в банк чата
+💸 *Переводы \\(/pidorshop → Перевод\\):*
+• Минимальная сумма: {c.transfer_min_amount} 🪙
+• Комиссия по ключевой ставке ЦБ РФ, минимум 1 койн из суммы перевода в банк чата
 • Один перевод в день
 
 🍻 *Тост \\(/pidorshop → Тост\\):*
@@ -644,10 +650,10 @@ def get_rules_message(config) -> str:
 • /pidoreg \\- регистрация
 • /pidorbirthday \\- задать день рождения \\(в этот день x4 шанс\\)
 • /pidorstats \\- статистика
-• /pidorcoins \\- баланс койнов
+• /pidorcoinsme \\- баланс койнов
+• /pidorcoinsstats \\- топ по койнам
 • /pidorshop \\- магазин
-• /pidortransfer \\- перевод койнов
-• /pidorrules \\- эти правила
+• /pidorules \\- эти правила
 
 _Удачи в игре\\! Или не удачи\\.\\.\\. 🎲_"""
 
