@@ -484,12 +484,35 @@ def _result(session, game, players, day=TODAY_DAY, year=YEAR, created_at=None, w
 NOW = datetime(2026, 6, 15, 20, 0, 0)
 
 
-def test_open_window_59_and_61_minutes(env):
+def test_open_until_next_draw_even_after_midnight_and_missed_days(env):
     session, game, players, holder = env
+    _result(session, game, players, created_at=NOW)
+    later = TODAY + timedelta(days=3)
+    now = NOW + timedelta(days=3)
+    ok, _, table = open_table(session, game.id, players[0].id, later, now)
+    assert ok and (table.opened_year, table.opened_day) == (YEAR, TODAY_DAY)
+    assert open_table(session, game.id, players[1].id, later, now)[:2] == (False, "already_open")
+
+    _result(session, game, players, day=TODAY_DAY + 3, created_at=now)
+    assert _spin(session, game, 11, day=TODAY_DAY + 3).empty
+    assert open_table(
+        session, game.id, players[1].id, later, now, expected_draw=(YEAR, TODAY_DAY),
+    )[:2] == (False, "stale_draw")
+    assert get_open_table(session, game.id) is None
+    ok, _, next_table = open_table(
+        session, game.id, players[1].id, later, now, expected_draw=(YEAR, TODAY_DAY + 3),
+    )
+    assert ok and next_table.id != table.id
+    assert next_table.opened_day == TODAY_DAY + 3
+
+
+def test_legacy_config_can_still_shorten_window(env):
+    session, game, players, holder = env
+    holder["config"] = _config(roulette_open_window_minutes=60)
     _result(session, game, players, created_at=NOW - timedelta(minutes=59))
     constants = holder["config"].constants
     assert can_open_table(session, game.id, TODAY, constants, NOW) == (True, "success", (YEAR, TODAY_DAY))
-    assert can_open_table(session, game.id, TODAY, constants, NOW + timedelta(minutes=2))[:2] == (
+    assert can_open_table(session, game.id, TODAY, constants, NOW + timedelta(minutes=1))[:2] == (
         False, "window_closed")
 
 
@@ -506,12 +529,12 @@ def test_open_same_day_before_draw(env):
         True, "success", (YEAR, TODAY_DAY))
 
 
-def test_same_day_after_draw_falls_back_to_window(env):
+def test_same_day_after_draw_opens_until_next_draw(env):
     session, game, players, holder = env
     holder["config"] = _config(roulette_same_day=True)
     _result(session, game, players, created_at=NOW - timedelta(minutes=90))
-    assert can_open_table(session, game.id, TODAY, holder["config"].constants, NOW)[:2] == (
-        False, "window_closed")
+    assert can_open_table(session, game.id, TODAY, holder["config"].constants, NOW) == (
+        True, "success", (YEAR, TODAY_DAY))
 
 
 def test_after_midnight_table_gets_draw_day(env):
@@ -521,6 +544,32 @@ def test_after_midnight_table_gets_draw_day(env):
     after_midnight = datetime(2026, 6, 15, 21, 10)  # UTC; игровой день уже другой
     ok, _, target = can_open_table(session, game.id, date(2026, 6, 16), holder["config"].constants, after_midnight)
     assert ok and target == (YEAR, TODAY_DAY)
+
+
+@pytest.mark.asyncio
+async def test_year_end_records_do_not_start_a_new_roulette_round(env, mocker):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot.handlers.game.commands import run_tiebreaker
+    from bot.handlers.game.voting_helpers import create_game_results_for_winners
+
+    session, game, players, holder = env
+    config = holder["config"]
+    mocker.patch("bot.handlers.game.commands.get_config", return_value=config)
+    mocker.patch("bot.handlers.game.commands.asyncio.sleep", new_callable=AsyncMock)
+    last_game = _result(session, game, players, created_at=NOW)
+    create_game_results_for_winners(
+        [(players[1].id, players[1])], [last_game.day + 1], game.id, last_game.year, session,
+    )
+    await run_tiebreaker(
+        SimpleNamespace(effective_chat=SimpleNamespace(id=game.chat_id, send_message=AsyncMock())),
+        SimpleNamespace(db_session=session, game=game), players, last_game.year,
+    )
+    assert len(session.exec(select(GameResult)).all()) == 3
+    assert can_open_table(session, game.id, TODAY, config.constants, NOW) == (
+        True, "success", (last_game.year, last_game.day),
+    )
 
 
 def test_result_without_created_at_closes_window(env):

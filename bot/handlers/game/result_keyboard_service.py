@@ -14,12 +14,16 @@ from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.app.models import GameResult, RouletteTable
+from bot.app.models import GameResult
 from bot.handlers.game.config import GameConstants
-from bot.handlers.game.draw_schedule_service import as_utc
+from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc
+from bot.handlers.game.roulette_service import can_open_table, roulette_deadline
 from bot.handlers.game.text_static import GIVE_COINS_BUTTON_TEXT, ROULETTE_OPEN_BUTTON, get_reroll_messages
 
 logger = logging.getLogger(__name__)
+
+# Время публикации исходного результата в chat_data, одно значение на чат.
+LAST_RESULT_MESSAGE = "last_result_message"
 
 
 @dataclass(frozen=True)
@@ -27,8 +31,8 @@ class ResultButtonSpec:
     """Описание одной кнопки под результатом розыгрыша."""
     kind: str
     is_enabled: Callable[[GameConstants], bool]
-    ttl_minutes: Callable[[GameConstants], int]
-    is_available: Callable[[GameResult], bool]
+    ttl_minutes: Callable[[GameConstants], Optional[int]]
+    is_available: Callable[[GameResult, GameConstants, datetime], bool]
     build: Callable[[GameResult, object], InlineKeyboardButton]
     row: int = 0  # Номер ряда клавиатуры; кнопки одного ряда идут в порядке RESULT_BUTTONS
 
@@ -37,7 +41,7 @@ REROLL_SPEC = ResultButtonSpec(
     kind="reroll",
     is_enabled=lambda constants: constants.reroll_enabled,
     ttl_minutes=lambda constants: constants.reroll_timeout_minutes,
-    is_available=lambda game_result: bool(game_result.reroll_available),
+    is_available=lambda game_result, constants, now: bool(game_result.reroll_available),
     build=lambda game_result, config: InlineKeyboardButton(
         get_reroll_messages(config)['button_text'],
         callback_data=f"reroll_{game_result.game_id}_{game_result.year}_{game_result.day}",
@@ -48,7 +52,7 @@ GIVE_COINS_SPEC = ResultButtonSpec(
     kind="givecoins",
     is_enabled=lambda constants: constants.give_coins_enabled,
     ttl_minutes=lambda constants: constants.reroll_timeout_minutes,
-    is_available=lambda game_result: True,
+    is_available=lambda game_result, constants, now: True,
     build=lambda game_result, config: InlineKeyboardButton(
         GIVE_COINS_BUTTON_TEXT,
         callback_data=(
@@ -58,30 +62,18 @@ GIVE_COINS_SPEC = ResultButtonSpec(
     ),
 )
 
-def _roulette_open_available(game_result: GameResult) -> bool:
-    """Казино можно открыть, если на этот игровой день стола ещё не было и нет открытого.
 
-    У объекта без сессии (отсоединённого) состояние стола неизвестно: кнопка считается доступной,
-    а обработчик нажатия перепроверит условия.
-    """
-    try:
-        session = object_session(game_result)
-    except Exception:
-        return True
+def _roulette_open_available(game_result: GameResult, constants: GameConstants, now: datetime) -> bool:
+    """Кнопка и /roulette проверяют один и тот же розыгрыш и лимиты."""
+    session = object_session(game_result)
     if session is None:
+        # У отсоединённого результата нет доступа к столам. Обработчик проверит их при нажатии.
         return True
-    opened_for_day = session.query(RouletteTable.id).filter(
-        RouletteTable.game_id == game_result.game_id,
-        RouletteTable.opened_year == game_result.year,
-        RouletteTable.opened_day == game_result.day,
-    ).first()
-    if opened_for_day is not None:
-        return False
-    open_table = session.query(RouletteTable.id).filter(
-        RouletteTable.game_id == game_result.game_id,
-        RouletteTable.status == "open",
-    ).first()
-    return open_table is None
+    available, _, _ = can_open_table(
+        session, game_result.game_id, now.astimezone(MOSCOW_TZ).date(), constants, now,
+        expected_draw=(game_result.year, game_result.day),
+    )
+    return available
 
 
 ROULETTE_OPEN_SPEC = ResultButtonSpec(
@@ -100,8 +92,14 @@ ROULETTE_OPEN_SPEC = ResultButtonSpec(
 RESULT_BUTTONS = (REROLL_SPEC, GIVE_COINS_SPEC, ROULETTE_OPEN_SPEC)
 
 
-def _expires_at(spec: ResultButtonSpec, constants: GameConstants, sent_at: datetime) -> datetime:
-    return as_utc(sent_at) + timedelta(minutes=spec.ttl_minutes(constants))
+def _expires_at(
+    spec: ResultButtonSpec, constants: GameConstants, sent_at: datetime, game_result: Optional[GameResult],
+) -> Optional[datetime]:
+    if spec is ROULETTE_OPEN_SPEC:
+        draw_at = game_result.created_at if game_result is not None else None
+        return roulette_deadline(constants, draw_at or sent_at)
+    minutes = spec.ttl_minutes(constants)
+    return None if minutes is None else as_utc(sent_at) + timedelta(minutes=minutes)
 
 
 def get_live_rows(
@@ -119,11 +117,10 @@ def get_live_rows(
     now_utc = as_utc(now)
     rows = {}
     for spec in specs:
-        if (
-            spec.is_enabled(constants)
-            and spec.is_available(game_result)
-            and now_utc < _expires_at(spec, constants, sent_at)
-        ):
+        if not spec.is_enabled(constants):
+            continue
+        deadline = _expires_at(spec, constants, sent_at, game_result)
+        if (deadline is None or now_utc < deadline) and spec.is_available(game_result, constants, now_utc):
             rows.setdefault(spec.row, []).append(spec.build(game_result, config))
     return [rows[index] for index in sorted(rows)]
 
@@ -159,14 +156,18 @@ def get_expiry_times(
     config,
     sent_at: datetime,
     specs: Sequence[ResultButtonSpec] = RESULT_BUTTONS,
+    *,
+    game_result: Optional[GameResult] = None,
 ) -> List[datetime]:
-    """Отсортированные уникальные моменты истечения включённых кнопок (UTC)."""
+    """Таймеры только для кнопок с ограничением по времени (UTC)."""
     constants = config.constants
-    return sorted({
-        _expires_at(spec, constants, sent_at)
-        for spec in specs
-        if spec.is_enabled(constants)
-    })
+    times = set()
+    for spec in specs:
+        if spec.is_enabled(constants):
+            deadline = _expires_at(spec, constants, sent_at, game_result)
+            if deadline is not None:
+                times.add(deadline)
+    return sorted(times)
 
 
 def load_game_result(db_session, game_id: int, year: int, day: int) -> Optional[GameResult]:
@@ -223,6 +224,8 @@ async def refresh_result_keyboard_after(
             if game_result is None:
                 logger.warning(f"GameResult not found for game {game_id}, {year}-{day}")
                 return
+            # После перевыборов клавиатура могла переехать к новому объявлению.
+            message_id = game_result.reroll_message_id or message_id
             config = get_config(chat_id)
             keyboard = build_result_keyboard(game_result, config, sent_at, current_datetime())
 

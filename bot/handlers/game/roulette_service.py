@@ -19,6 +19,7 @@ from bot.app.models import (
 )
 from bot.handlers.game.coin_service import add_coins, get_balance
 from bot.handlers.game.config import get_config_by_game_id
+from bot.handlers.game.draw_schedule_service import as_utc
 from bot.handlers.game.shop_service import spend_coins
 from bot.handlers.game.transfer_service import get_or_create_chat_bank
 
@@ -210,42 +211,57 @@ def set_chip(db_session, game_id: int, user_id: int, chip: int) -> Tuple[bool, s
 
 # ---------------------------------------------------------------- открытие
 
+def latest_draw(db_session, game_id: int, *, previous: bool = False) -> Optional[GameResult]:
+    """Основные розыгрыши имеют время проведения, итоги года и старые записи — нет."""
+    stmt = (
+        select(GameResult)
+        .where(GameResult.game_id == game_id, GameResult.created_at.is_not(None))
+        .order_by(GameResult.year.desc(), GameResult.day.desc())
+        .limit(1)
+    )
+    if previous:
+        stmt = stmt.offset(1)
+    return db_session.exec(stmt).first()
+
+
+def roulette_deadline(constants, draw_at: datetime) -> Optional[datetime]:
+    """При явном лимите команда и клавиатура используют один момент окончания."""
+    minutes = constants.roulette_open_window_minutes
+    return None if minutes is None else as_utc(draw_at) + timedelta(minutes=minutes)
+
+
 def can_open_table(
     db_session,
     game_id: int,
     today: date,
     constants,
     now_utc: Optional[datetime] = None,
+    *,
+    expected_draw: Optional[Tuple[int, int]] = None,
 ) -> Tuple[bool, str, Optional[Tuple[int, int]]]:
     """
     Можно ли открыть стол. Возвращает (ok, reason, (year, day) игрового дня стола).
-    Причины: already_open, window_closed, table_limit.
+    Кнопка привязана к розыгрышу, команда работает с последним доступным столом.
+    Причины: already_open, window_closed, stale_draw, table_limit.
     """
     if get_open_table(db_session, game_id) is not None:
         return False, "already_open", None
 
-    now_utc = now_utc or datetime.utcnow()
-    target: Optional[Tuple[int, int]] = None
-    if constants.roulette_same_day:
-        played = db_session.exec(
-            select(GameResult).where(
-                GameResult.game_id == game_id,
-                GameResult.year == today.year,
-                GameResult.day == _day_of_year(today),
-            )
-        ).first()
-        if played is None:
-            target = (today.year, _day_of_year(today))
-    if target is None:
-        latest = db_session.exec(
-            select(GameResult)
-            .where(GameResult.game_id == game_id, GameResult.created_at.is_not(None))
-            .order_by(GameResult.year.desc(), GameResult.day.desc())
-        ).first()
-        window = timedelta(minutes=constants.roulette_open_window_minutes)
-        if latest is None or now_utc - latest.created_at > window:
+    latest = latest_draw(db_session, game_id)
+    draw = (latest.year, latest.day) if latest is not None else None
+    today_key = (today.year, _day_of_year(today))
+    if expected_draw is not None and draw is not None and expected_draw != draw:
+        return False, "stale_draw", None
+    if constants.roulette_same_day and expected_draw is None and draw != today_key:
+        # В тестовом чате команда может открыть стол ещё до первого розыгрыша дня.
+        target = today_key
+    else:
+        if latest is None:
             return False, "window_closed", None
-        target = (latest.year, latest.day)
+        deadline = roulette_deadline(constants, latest.created_at)
+        if deadline is not None and as_utc(now_utc or datetime.utcnow()) >= deadline:
+            return False, "window_closed", None
+        target = draw
 
     opened = db_session.exec(
         select(RouletteTable.id).where(
@@ -265,10 +281,12 @@ def open_table(
     user_id: int,
     today: date,
     now_utc: Optional[datetime] = None,
+    *,
+    expected_draw: Optional[Tuple[int, int]] = None,
 ) -> Tuple[bool, str, Optional[RouletteTable]]:
     """
     Открыть стол. Причины ошибок: feature_disabled, not_registered, already_open,
-    window_closed, table_limit, credit_overdue, jailed.
+    window_closed, stale_draw, table_limit, credit_overdue, jailed.
     """
     constants = get_config_by_game_id(db_session, game_id).constants
     if not constants.roulette_enabled:
@@ -282,7 +300,9 @@ def open_table(
         return False, block, None
 
     _lock_game(db_session, game_id)
-    ok, reason, target = can_open_table(db_session, game_id, today, constants, now_utc)
+    ok, reason, target = can_open_table(
+        db_session, game_id, today, constants, now_utc, expected_draw=expected_draw,
+    )
     if not ok:
         return False, reason, None
 

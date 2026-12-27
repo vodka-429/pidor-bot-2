@@ -100,7 +100,7 @@ def _spec(kind, ttl):
         kind=kind,
         is_enabled=lambda constants: True,
         ttl_minutes=lambda constants: ttl,
-        is_available=lambda game_result: True,
+        is_available=lambda game_result, constants, now: True,
         build=lambda game_result, config: InlineKeyboardButton(kind, callback_data=kind),
     )
 
@@ -232,17 +232,46 @@ def test_casino_button_in_separate_row_for_detached_result():
     assert keyboard.inline_keyboard[1][0].text == "🎡 Открыть казино"
 
 
-def test_casino_button_ttl_is_independent_of_reroll_ttl():
+def test_casino_button_survives_the_hour_and_has_no_expiry_timer():
     now = current_datetime()
     config = make_config(roulette_enabled=True)
     after_reroll_ttl = now + timedelta(minutes=TTL + 1)
     keyboard = build_result_keyboard(make_result(), config, now, after_reroll_ttl)
     assert [callbacks(row) for row in keyboard.inline_keyboard] == [["rlopen_3_2026_254"]]
     assert build_result_keyboard(make_result(), config, now, now + timedelta(minutes=59)) is not None
-    assert build_result_keyboard(make_result(), config, now, now + timedelta(minutes=60)) is None
-    assert get_expiry_times(config, now) == [
-        now + timedelta(minutes=TTL), now + timedelta(minutes=60),
-    ]
+    assert build_result_keyboard(make_result(), config, now, now + timedelta(days=3)) is not None
+    assert get_expiry_times(config, now) == [now + timedelta(minutes=TTL)]
+    casino_only = make_config(roulette_enabled=True, give_coins_enabled=False, reroll_enabled=False)
+    assert get_expiry_times(casino_only, now) == []
+
+
+def test_previous_draw_loses_button_as_soon_as_next_draw_runs(db):
+    engine, (game_id, winner_id, _) = db
+    config = make_config(roulette_enabled=True)
+    now = current_datetime()
+    with Session(engine) as session:
+        old = session.exec(select(GameResult)).one()
+        sent = now - timedelta(minutes=TTL + 1)
+        assert build_result_keyboard(old, config, sent, now) is not None
+        fresh = GameResult(game_id=game_id, winner_id=winner_id, year=old.year, day=old.day + 1)
+        session.add(fresh)
+        session.commit()
+        assert build_result_keyboard(old, config, sent, now) is None
+        assert any(b.callback_data.startswith("rlopen_") for b in get_live_buttons(fresh, config, now, now))
+
+
+def test_explicit_casino_window_uses_draw_time_not_publication_time(db):
+    engine, _ = db
+    config = make_config(roulette_enabled=True, roulette_open_window_minutes=30)
+    sent = current_datetime()
+    with Session(engine) as session:
+        result = session.exec(select(GameResult)).one()
+        result.created_at = (sent - timedelta(seconds=20)).astimezone(timezone.utc).replace(tzinfo=None)
+        session.commit()
+        end = sent + timedelta(minutes=30, seconds=-20)
+        assert build_result_keyboard(result, config, sent, end - timedelta(seconds=1)) is not None
+        assert build_result_keyboard(result, config, sent, end) is None
+        assert get_expiry_times(config, sent, game_result=result)[-1] == end
 
 
 def test_casino_ttl_follows_config_window():

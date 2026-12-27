@@ -915,8 +915,9 @@ ROULETTE_ERROR_INSUFFICIENT = "❌ Не хватает койнов на фиш�
 ROULETTE_ERROR_BANK_LIMIT = "❌ Казино не потянет такую выплату: резерв стола ограничен банком"
 ROULETTE_ERROR_BANK_LIMIT_WITHDRAW = "❌ Казино сейчас не может отпустить эту ставку — она страхует другие ставки на столе"
 ROULETTE_ERROR_NOTHING_TO_WITHDRAW = "У тебя нет ставок на этом столе"
-ROULETTE_ERROR_ALREADY_OPEN = "❌ Стол уже открыт"
-ROULETTE_ERROR_WINDOW_CLOSED = "❌ Казино открывается в течение часа после розыгрыша"
+ROULETTE_ERROR_ALREADY_OPEN = "🎡 Стол уже открыт. Команда /roulette покажет его внизу чата."
+ROULETTE_ERROR_WINDOW_CLOSED = "🎡 Стол можно будет открыть после следующего основного розыгрыша /pidor."
+ROULETTE_ERROR_STALE_DRAW = "🎡 Это прошлый розыгрыш. Используй /roulette для текущей игры."
 ROULETTE_ERROR_TABLE_LIMIT = "❌ На этот игровой день стол уже был"
 ROULETTE_ERROR_GENERIC = "❌ Не получилось"
 

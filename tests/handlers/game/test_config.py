@@ -475,7 +475,7 @@ def test_roulette_defaults():
     assert constants.roulette_enabled is False
     assert constants.roulette_same_day is False
     assert constants.roulette_tables_per_day == 1
-    assert constants.roulette_open_window_minutes == 60
+    assert constants.roulette_open_window_minutes is None
     assert constants.roulette_chips == [2, 5, 10, 20]
     assert constants.roulette_default_chip == 5
     assert constants.roulette_number_max_per_player == 5

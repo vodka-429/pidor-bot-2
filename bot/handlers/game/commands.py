@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, text
+from sqlalchemy import func, null, text
 from sqlmodel import select
 from telegram import Update
 from telegram.ext import CallbackContext
@@ -145,9 +145,9 @@ async def run_tiebreaker(update: Update, context: GECallbackContext, leaders: Li
     # Определяем специальный день для tie-breaker
     tiebreaker_day = get_days_in_year(year) + 1
 
-    # Создаём запись GameResult для tie-breaker
+    # У дополнительного результата года нет времени основного розыгрыша для казино.
     context.game.results.append(
-        GameResult(game_id=context.game.id, year=year, day=tiebreaker_day, winner=winner)
+        GameResult(game_id=context.game.id, year=year, day=tiebreaker_day, winner=winner, created_at=null())
     )
 
     # Начислить койны победителю tie-breaker'а (без коммита)
@@ -187,8 +187,10 @@ async def send_result_with_reroll_button(
         cur_day: Текущий день года
     """
     from bot.handlers.game.result_keyboard_service import (
-        build_result_keyboard, get_expiry_times, get_live_buttons, refresh_result_keyboard_after,
+        LAST_RESULT_MESSAGE, build_result_keyboard, get_expiry_times, refresh_result_keyboard_after,
+        safe_edit_reply_markup,
     )
+    from bot.handlers.game.roulette_service import latest_draw
     from bot.handlers.game.config import get_config
 
     # Получаем конфигурацию для чата
@@ -200,7 +202,6 @@ async def send_result_with_reroll_button(
 
     # Клавиатура строится из живых кнопок: включены в чате, доступны и не истекли.
     now = current_datetime()
-    action_buttons = get_live_buttons(game_result, config, sent_at=now, now=now)
     action_keyboard = build_result_keyboard(game_result, config, sent_at=now, now=now)
 
     # Отправляем финальное сообщение с доступными действиями
@@ -210,14 +211,16 @@ async def send_result_with_reroll_button(
         reply_markup=action_keyboard
     )
 
-    if action_buttons:
+    if action_keyboard:
         # Сохраняем ID сообщения для перерисовки кнопок по таймауту
         game_result.reroll_message_id = result_message.message_id
         context.db_session.commit()
 
-        # TTL кнопок считаем от даты сообщения в Telegram (aware UTC).
+        # Короткие кнопки отсчитываются от публикации, даже если стол открыли командой.
         sent_at = result_message.date if isinstance(result_message.date, datetime) else now
-        for expires_at in get_expiry_times(config, sent_at):
+        if getattr(context, "chat_data", None) is not None:
+            context.chat_data[LAST_RESULT_MESSAGE] = (game_result.id, sent_at)
+        for expires_at in get_expiry_times(config, sent_at, game_result=game_result):
             delay_seconds = max(0.0, (expires_at - as_utc(current_datetime())).total_seconds()) + 1
             asyncio.create_task(refresh_result_keyboard_after(
                 context.bot,
@@ -230,8 +233,18 @@ async def send_result_with_reroll_button(
                 delay_seconds,
             ))
 
+    if config.constants.roulette_enabled:
+        # После публикации нового результата закрываем старую клавиатуру.
+        previous = latest_draw(context.db_session, context.game.id, previous=True)
+        if previous is not None and previous.reroll_message_id:
+            await safe_edit_reply_markup(
+                context.bot.edit_message_reply_markup, None, chat_id=update.effective_chat.id,
+                message_id=previous.reroll_message_id,
+            )
+
+    n_buttons = sum(len(row) for row in action_keyboard.inline_keyboard) if action_keyboard else 0
     logger.info(
-        f"Sent result message with {len(action_buttons)} action button(s), "
+        f"Sent result message with {n_buttons} action button(s), "
         f"message_id: {result_message.message_id}"
     )
 
@@ -2588,7 +2601,7 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
     # Отправляем уведомление о перевыборе
     await query.answer(reroll_msgs['success_notification'], show_alert=True)
 
-    # Перерисовываем клавиатуру: перевыборы уже недоступны, остальные живые кнопки остаются
+    # При доступном казино переносим живые кнопки к новому результату.
     from bot.handlers.game.result_keyboard_service import (
         build_result_keyboard, load_game_result, safe_edit_reply_markup,
     )
@@ -2602,7 +2615,12 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
         # Не смогли собрать клавиатуру - убираем её целиком, как раньше.
         logger.error(f"Failed to build result keyboard after reroll: {e}")
         keyboard = None
-    await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
+    move_keyboard = keyboard is not None and any(
+        (button.callback_data or "").startswith("rlopen_")
+        for row in keyboard.inline_keyboard for button in row
+    )
+    if not move_keyboard:
+        await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
 
     # Объявляем результат перевыбора
     from html import escape as html_escape
@@ -2669,7 +2687,7 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
             new_winner_name=new_winner_name, amount=new_winner_coins
         )
 
-    await update.effective_chat.send_message(
+    announcement = await update.effective_chat.send_message(
         reroll_msgs['announcement'].format(
             initiator_name=initiator_name,
             old_winner_name=old_winner_name,
@@ -2680,8 +2698,14 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
             predictions_info=predictions_info,
             achievements_info=achievements_info
         ),
-        parse_mode="HTML"
+        parse_mode="HTML",
+        reply_markup=keyboard if move_keyboard else None,
     )
+    if move_keyboard:
+        # Таймер выдачи койнов уже запущен от исходного сообщения. Не продлеваем его.
+        game_result.reroll_message_id = announcement.message_id
+        context.db_session.commit()
+        await safe_edit_reply_markup(query.edit_message_reply_markup, None)
 
     # Сообщение о свопе монет (если сработал), как в /pidor
     if coin_swap:

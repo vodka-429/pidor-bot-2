@@ -114,8 +114,8 @@ class GameConstants:
             roulette_same_day: Тестовый режим — стол можно открыть до сегодняшнего розыгрыша,
                 и он крутится на нём (по умолчанию: False).
             roulette_tables_per_day: Сколько столов можно открыть на один игровой день (по умолчанию: 1).
-            roulette_open_window_minutes: Сколько минут после розыгрыша можно открыть стол,
-                она же жизнь кнопки «Открыть казино» (по умолчанию: 60).
+            roulette_open_window_minutes: Дополнительный лимит в минутах от розыгрыша до
+                открытия стола. По умолчанию None — до следующего основного розыгрыша.
             roulette_chips: Доступные номиналы фишек (по умолчанию: [2, 5, 10, 20]).
             roulette_default_chip: Фишка по умолчанию, пока игрок не выбрал свою (по умолчанию: 5).
             roulette_number_max_per_player: Максимум койнов одного игрока на одно число (по умолчанию: 5).
@@ -214,7 +214,7 @@ class GameConstants:
 
     # Рулетка
     roulette_tables_per_day: int = 1
-    roulette_open_window_minutes: int = 60
+    roulette_open_window_minutes: Optional[int] = None
     roulette_chips: List[int] = field(default_factory=lambda: [2, 5, 10, 20])
     roulette_default_chip: int = 5
     roulette_number_max_per_player: int = 5

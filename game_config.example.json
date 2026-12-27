@@ -41,7 +41,7 @@
     "police_caught_cooldown_mult": 2,
     "deposit_max_amount": 200,
     "roulette_tables_per_day": 1,
-    "roulette_open_window_minutes": 60,
+    "roulette_open_window_minutes": null,
     "roulette_chips": [2, 5, 10, 20],
     "roulette_default_chip": 5,
     "roulette_number_max_per_player": 5,
