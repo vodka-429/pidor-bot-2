@@ -84,12 +84,15 @@ def jail(mocker):
         yield SimpleNamespace(session=session, game=game, players=players, config=config, sync=sync)
 
 
-async def _press(handler, jail, data, player):
+async def _press(handler, jail, data, player, markup=None):
     query = MagicMock()
     query.data = data
     query.from_user.id = player.tg_id
+    query.from_user.username = player.username
+    query.message.reply_markup = markup
     query.answer = AsyncMock()
     query.edit_message_text = AsyncMock()
+    query.edit_message_reply_markup = AsyncMock()
     update = SimpleNamespace(
         callback_query=query,
         effective_chat=SimpleNamespace(id=CHAT_ID, send_message=AsyncMock()),
@@ -182,6 +185,50 @@ async def test_put_and_bail(jail):
     again, _ = await _press(jail_handlers.handle_jail_bail_callback, jail, bail, other)
     again.answer.assert_awaited_once_with(JAIL_ERRORS["released"], show_alert=True)
     assert jail.sync.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_batch_bail_keeps_only_outstanding_buttons_even_on_an_old_keyboard(jail):
+    admin, one, two = jail.players
+    await _open(jail, admin)
+    await _toggle(jail, admin, one)
+    await _toggle(jail, admin, two)
+    _, send = await _confirm(jail, admin)
+    markup = send.call_args.kwargs["reply_markup"]
+    first, second = _callbacks(markup)
+    bail = jail_handlers.handle_jail_bail_callback
+
+    own, _ = await _press(bail, jail, first, one, markup)
+    own.edit_message_reply_markup.assert_not_awaited()
+    paid, _ = await _press(bail, jail, first, admin, markup)
+    assert _callbacks(paid.edit_message_reply_markup.call_args.kwargs["reply_markup"]) == [second]
+    again, _ = await _press(bail, jail, first, admin, markup)
+    again.answer.assert_awaited_once_with(JAIL_ERRORS["released"], show_alert=True)
+    assert _callbacks(again.edit_message_reply_markup.call_args.kwargs["reply_markup"]) == [second]
+    last, _ = await _press(bail, jail, second, admin, markup)
+    last.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+    assert jail.session.exec(select(ChatBank)).one().balance == 2 * jail.config.constants.jail_bail_price
+
+
+@pytest.mark.asyncio
+async def test_bail_from_jail_view_refreshes_prisoners_and_keeps_the_shop_owner(jail):
+    officer, challenger, payer = jail.players
+    data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
+    text, markup = jail_handlers.build_jail_view(
+        jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants, NOW.date(),
+    )
+    assert challenger.username in text
+    bail = next(code for code in _callbacks(markup) if code.startswith("jail_bail_"))
+
+    query, _ = await _press(jail_handlers.handle_jail_bail_callback, jail, bail, payer, markup)
+
+    edited = query.edit_message_text.call_args
+    assert "Камера пустая" in edited.args[0]
+    assert "Сегодня посадка уже была" in edited.args[0]
+    callbacks = _callbacks(edited.kwargs["reply_markup"])
+    assert bail not in callbacks
+    assert f"shop_back_{officer.tg_id}" in callbacks
 
 
 def test_prisoner_view_replaces_shop(jail):
@@ -443,12 +490,14 @@ async def test_telegram_failures_do_not_lose_announcement_and_tag(jail):
 async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
     officer, challenger, other = jail.players
     data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
-    await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
+    _, announcement = await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
     sentence = jail.session.exec(select(JailSentence)).one()
     jail.sync.reset_mock()
 
     query = MagicMock()
     query.data = jail_handlers.jail_bail_callback(sentence.id)
+    query.message.reply_markup = announcement.call_args.kwargs["reply_markup"]
+    query.edit_message_reply_markup = AsyncMock(side_effect=TelegramError("edit"))
     query.from_user.id = other.tg_id
     query.answer = AsyncMock(side_effect=TelegramError("answer"))
     send = AsyncMock(side_effect=TelegramError("send"))
@@ -461,6 +510,8 @@ async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
 
     send.assert_awaited_once()
     jail.sync.assert_awaited_once()
+    query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+    assert sentence.release_reason == "bail"
 
 
 # ─── Админский арест ─────────────────────────────────────────────────────────

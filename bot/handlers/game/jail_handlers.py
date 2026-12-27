@@ -7,7 +7,7 @@ from sqlmodel import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 
-from bot.app.models import JAIL_REASON_CREDIT, KVItem
+from bot.app.models import JAIL_REASON_CREDIT, KVItem, TGUser
 from bot.handlers.game import jail_service
 from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.commands import current_datetime, ensure_game
@@ -265,6 +265,40 @@ async def handle_jail_put_callback(update: Update, context: ECallbackContext):
     )
 
 
+async def _refresh_bail_view(query, context: ECallbackContext, constants) -> None:
+    """Обновить участок или убрать неактуальные залоги из объявления об аресте."""
+    markup = getattr(query.message, "reply_markup", None)
+    if not markup:
+        return
+    callbacks = [button.callback_data or "" for row in markup.inline_keyboard for button in row]
+    if query.data not in callbacks:
+        return
+    db, game_id = context.db_session, context.game.id
+    # Залог в чужом магазине тоже публичный. Права и кнопки остаются у владельца экрана.
+    back = next((data for data in callbacks if data.startswith("shop_back_")), None)
+    if back is not None and constants.jail_enabled:
+        owner_id = int(back.split("_")[-1])
+        owner = db.exec(select(TGUser).where(TGUser.tg_id == owner_id)).first()
+        if owner is not None:
+            text, keyboard = build_jail_view(
+                db, game_id, owner.id, owner_id, constants, current_datetime().date(), username=owner.username,
+            )
+            await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+            return
+
+    # Два нажатия могут прийти со снимком одной и той же клавиатуры.
+    live = {jail_bail_callback(s.id) for s in jail_service.get_active_sentences(db, game_id)}
+    rows = []
+    for row in markup.inline_keyboard:
+        remaining = [
+            button for button in row
+            if not (button.callback_data or "").startswith("jail_bail_") or button.callback_data in live
+        ]
+        if remaining:
+            rows.append(remaining)
+    await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+
+
 @ensure_game
 async def handle_jail_bail_callback(update: Update, context: ECallbackContext):
     """Залог: нажать может любой, кроме самого зека."""
@@ -281,6 +315,8 @@ async def handle_jail_bail_callback(update: Update, context: ECallbackContext):
             if code == "insufficient_funds" else JAIL_ERRORS[code]
         )
         await query.answer(text, show_alert=True)
+        if code in ("released", "feature_disabled"):
+            await _try_telegram(_refresh_bail_view(query, context, constants), "refresh stale bail buttons")
         return
     target_id = sentence.user_id
     text = JAIL_BAIL_DONE.format(
@@ -295,6 +331,7 @@ async def handle_jail_bail_callback(update: Update, context: ECallbackContext):
         sync_status_tags(context.bot, update.effective_chat.id, db, context.game.id, user_id=target_id),
         "sync tag after bail",
     )
+    await _try_telegram(_refresh_bail_view(query, context, constants), "refresh bail buttons")
 
 
 # ─── Админский арест ─────────────────────────────────────────────────────────
