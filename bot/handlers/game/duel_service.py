@@ -281,6 +281,20 @@ def get_stake_options(challenger_balance: int, min_stake: int, max_stake: int) -
     ]
 
 
+def get_challenger_block(db_session, game_id: int, user_id: int) -> Optional[str]:
+    """Проверка роли вызывающего для всех экранов и самой покупки."""
+    from bot.handlers.game import jail_service
+    from bot.handlers.game.credit_service import get_action_block
+
+    block = get_action_block(db_session, game_id, user_id, "overdue")
+    if block is not None:
+        return block
+    officer = jail_service.get_officer(db_session, game_id)
+    if officer is not None and officer.user_id == user_id:
+        return "officer"
+    return None
+
+
 def create_duel(
     db_session,
     game_id: int,
@@ -288,6 +302,8 @@ def create_duel(
     target_id: int,
     stake: int,
     current_date: date,
+    *,
+    expected_quote: Optional[Tuple[int, ...]] = None,
 ) -> Tuple[bool, str, Optional[CoinDuel]]:
     """
     Создать дуэль: ставки списываются сразу, разборка — на розыгрыше дня цели.
@@ -299,28 +315,23 @@ def create_duel(
     Returns:
         (success, reason, duel). Коды ошибок: feature_disabled, not_registered,
         police_on_duty, police_called, already_challenged, already_in_duel, target_busy, target_not_richer,
-        invalid_stake, insufficient_funds, credit_overdue, jailed, officer.
+        invalid_stake, insufficient_funds, credit_overdue, jailed, officer, stale_quote.
     """
     config = get_config_by_game_id(db_session, game_id)
     c = config.constants
     if not c.duel_enabled:
         return False, "feature_disabled", None
 
-    if not _is_active_player(db_session, game_id, challenger_id):
-        return False, "not_registered", None
-    from bot.handlers.game import jail_service
-    from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, challenger_id, "overdue")
-    if block is not None:
-        return False, block, None
-    officer = jail_service.get_officer(db_session, game_id)
-    if officer is not None and officer.user_id == challenger_id:
-        return False, "officer", None
-    if not _is_active_player(db_session, game_id, target_id):
-        return False, "target_not_richer", None
-
     # Сериализуем дуэли и вызовы ментов одного чата.
     db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
+
+    if not _is_active_player(db_session, game_id, challenger_id):
+        return False, "not_registered", None
+    block = get_challenger_block(db_session, game_id, challenger_id)
+    if block is not None:
+        return False, block, None
+    if not _is_active_player(db_session, game_id, target_id):
+        return False, "target_not_richer", None
 
     fight_year, fight_day = get_duel_target_day(db_session, game_id, current_date, c.duel_same_day)
     police_call = get_police_call(db_session, game_id, fight_year, fight_day)
@@ -353,6 +364,8 @@ def create_duel(
     )
     k10 = calc_leverage(challenger_wealth, target_wealth, c.duel_max_leverage)
     target_stake = calc_target_stake(stake, k10, target_wallet + deposit_available)
+    if expected_quote is not None and expected_quote != (target_stake, fight_year, fight_day):
+        return False, "stale_quote", None
     if target_stake <= 0:
         return False, "insufficient_funds", None
     wallet_part = min(target_stake, target_wallet)
@@ -646,6 +659,8 @@ def call_police(
     game_id: int,
     caller_id: int,
     current_date: date,
+    *,
+    expected_quote: Optional[Tuple[int, ...]] = None,
 ) -> Tuple[bool, str, Optional[PoliceResult], Optional[UserAchievement]]:
     """
     Вызвать ментов. Исход выбирается случайно по весам police_weight_*:
@@ -655,18 +670,19 @@ def call_police(
 
     Returns:
         (success, reason, PoliceResult | None, achievement). Коды ошибок: feature_disabled,
-        not_registered, already_called, cooldown:{YYYY-MM-DD}, insufficient_funds.
+        not_registered, already_called, cooldown:{YYYY-MM-DD}, insufficient_funds, stale_quote.
     """
     config = get_config_by_game_id(db_session, game_id)
     c = config.constants
     if not c.duel_enabled:
         return False, "feature_disabled", None, None
+    db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
     if not _is_active_player(db_session, game_id, caller_id):
         return False, "not_registered", None, None
 
-    db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
-
     fight_year, fight_day = get_duel_target_day(db_session, game_id, current_date, c.duel_same_day)
+    if expected_quote is not None and expected_quote != (c.police_price, fight_year, fight_day):
+        return False, "stale_quote", None, None
     if get_police_call(db_session, game_id, fight_year, fight_day) is not None:
         return False, "already_called", None, None
 

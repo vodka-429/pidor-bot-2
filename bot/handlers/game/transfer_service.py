@@ -15,6 +15,10 @@ from bot.handlers.game.config import get_config_by_game_id
 logger = logging.getLogger(__name__)
 
 
+class TransferCommissionChanged(ValueError):
+    """Комиссия отличается от показанной перед переводом."""
+
+
 def calculate_commission(amount: int) -> int:
     """
     Рассчитать комиссию за перевод по ключевой ставке ЦБ РФ.
@@ -116,7 +120,9 @@ def execute_transfer(
     receiver_id: int,
     amount: int,
     year: int,
-    day: int
+    day: int,
+    *,
+    expected_commission: Optional[int] = None,
 ) -> Tuple[int, int, int]:
     """
     Выполнить перевод койнов.
@@ -129,11 +135,13 @@ def execute_transfer(
         amount: Сумма перевода (до комиссии)
         year: Год
         day: День года (1-366)
+        expected_commission: Комиссия, показанная игроку при выборе суммы
 
     Returns:
         Кортеж (amount_sent, amount_received, commission)
 
     Raises:
+        TransferCommissionChanged: Если комиссия изменилась с момента выбора суммы
         ValueError: Если сумма меньше минимальной или отправитель = получатель
     """
     # Получаем конфигурацию для чата
@@ -157,6 +165,8 @@ def execute_transfer(
 
     # Рассчитываем комиссию
     commission = calculate_commission(amount)
+    if expected_commission is not None and commission != expected_commission:
+        raise TransferCommissionChanged
     amount_received = amount - commission
 
     logger.info(
@@ -177,7 +187,7 @@ def execute_transfer(
     )
 
     # Добавляем комиссию в банк
-    bank = get_or_create_chat_bank(db_session, game_id)
+    bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
     bank.balance += commission
     bank.updated_at = datetime.utcnow()
     db_session.add(bank)

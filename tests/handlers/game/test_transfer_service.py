@@ -140,6 +140,21 @@ class TestGetOrCreateChatBank:
 class TestExecuteTransfer:
     """Тесты выполнения передачи."""
 
+    def test_creating_first_bank_does_not_commit_partial_transfer(self, mocker, mock_db_session):
+        from bot.handlers.game.commands import current_datetime
+
+        now = current_datetime()
+        mocker.patch("bot.handlers.game.transfer_service.get_config_by_game_id", return_value=ChatConfig(chat_id=1))
+        mocker.patch("bot.handlers.game.transfer_service.calculate_commission_amount", return_value=6)
+        mocker.patch("bot.handlers.game.transfer_service.CoinTransfer", side_effect=RuntimeError("record failed"))
+        mock_db_session.exec.return_value.first.return_value = None
+
+        with pytest.raises(RuntimeError, match="record failed"):
+            execute_transfer(mock_db_session, 1, 1, 2, 43, now.year, now.timetuple().tm_yday, expected_commission=6)
+
+        mock_db_session.flush.assert_called_once()
+        mock_db_session.commit.assert_not_called()
+
     @patch('bot.handlers.game.transfer_service.calculate_commission_amount')
     @patch('bot.handlers.game.transfer_service.get_config_by_game_id')
     def test_successful_transfer(self, mock_get_config, mock_calc, mock_db_session):

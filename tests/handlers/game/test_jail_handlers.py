@@ -11,6 +11,7 @@ from telegram.error import TelegramError
 
 from bot.app.models import (
     ChatBank,
+    CoinCredit,
     CoinDuel,
     Game,
     GamePlayer,
@@ -23,14 +24,15 @@ from bot.app.models import (
     TGUser,
     Totalizator,
 )
-from bot.handlers.game import commands, economy_pilot_handlers, jail_handlers
+from bot.handlers.game import commands, duel_handlers, economy_pilot_handlers, jail_handlers
 from bot.handlers.game.config import ChatConfig, GameConstants
-from bot.handlers.game.shop_helpers import parse_shop_callback_data
+from bot.handlers.game.shop_helpers import format_shop_help_message, parse_shop_callback_data
 from bot.handlers.game.text_static import (
     JAIL_BLOCKED,
     JAIL_ERROR_ADMIN_COOLDOWN,
     JAIL_ERROR_ADMIN_LIMIT,
     JAIL_ERRORS,
+    JAIL_OFFICER_NO_DUEL,
     JAIL_TITLE_BLOCKED,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
@@ -83,12 +85,15 @@ def jail(mocker):
         yield SimpleNamespace(session=session, game=game, players=players, config=config, sync=sync)
 
 
-async def _press(handler, jail, data, player):
+async def _press(handler, jail, data, player, markup=None):
     query = MagicMock()
     query.data = data
     query.from_user.id = player.tg_id
+    query.from_user.username = player.username
+    query.message.reply_markup = markup
     query.answer = AsyncMock()
     query.edit_message_text = AsyncMock()
+    query.edit_message_reply_markup = AsyncMock()
     update = SimpleNamespace(
         callback_query=query,
         effective_chat=SimpleNamespace(id=CHAT_ID, send_message=AsyncMock()),
@@ -102,6 +107,44 @@ def test_callback_formats():
     assert re.match(r'^jail_put_\d+_(duel|credit)_\d+$', jail_handlers.jail_put_callback(1, "duel", 2))
     assert re.match(r'^jail_bail_\d+$', jail_handlers.jail_bail_callback(3))
     assert parse_shop_callback_data(jail_handlers.jail_callback(5)) == ("jail", 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [0, 1])
+async def test_shop_explains_the_duel_restriction_only_to_the_officer(jail, mocker, index):
+    jail.config.constants.duel_enabled = True
+    mocker.patch("bot.handlers.game.config.get_config", return_value=jail.config)
+    mocker.patch("bot.handlers.game.shop_service.get_config", return_value=jail.config)
+    mocker.patch("bot.handlers.game.cbr_service.calculate_commission_percent", return_value=14)
+    mocker.patch.object(commands, "current_datetime", return_value=NOW)
+    player = jail.players[index]
+    send = AsyncMock()
+    update = SimpleNamespace(effective_chat=SimpleNamespace(id=CHAT_ID, send_message=send))
+    context = SimpleNamespace(db_session=jail.session, game=jail.game, tg_user=player)
+
+    await commands.pidorshop_cmd(update, context)
+
+    menu = send.call_args.kwargs
+    button = next(
+        button for row in menu["reply_markup"].inline_keyboard for button in row
+        if button.callback_data == duel_handlers.duel_callback(player.tg_id)
+    )
+    assert ("Ты участковый" in menu["text"]) is (index == 0)
+    assert ("🔒" in button.text) is (index == 0)
+    assert "сам не может вызвать" in format_shop_help_message(CHAT_ID)
+
+
+@pytest.mark.asyncio
+async def test_officer_cannot_continue_from_old_target_keyboard(jail, mocker):
+    jail.config.constants.duel_enabled = True
+    mocker.patch.object(duel_handlers, "get_config", return_value=jail.config)
+    officer, target, _ = jail.players
+    query, _ = await _press(
+        duel_handlers.handle_shop_duel_target_callback, jail,
+        duel_handlers.duel_target_callback(target.id, officer.tg_id), officer,
+    )
+    query.answer.assert_awaited_once_with(JAIL_OFFICER_NO_DUEL, show_alert=True)
+    query.edit_message_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -145,20 +188,106 @@ async def test_put_and_bail(jail):
     assert jail.sync.await_count == 2
 
 
+@pytest.mark.asyncio
+async def test_batch_bail_keeps_only_outstanding_buttons_even_on_an_old_keyboard(jail):
+    admin, one, two = jail.players
+    await _open(jail, admin)
+    await _toggle(jail, admin, one)
+    await _toggle(jail, admin, two)
+    _, send = await _confirm(jail, admin)
+    markup = send.call_args.kwargs["reply_markup"]
+    first, second = _callbacks(markup)
+    bail = jail_handlers.handle_jail_bail_callback
+
+    own, _ = await _press(bail, jail, first, one, markup)
+    own.edit_message_reply_markup.assert_not_awaited()
+    paid, _ = await _press(bail, jail, first, admin, markup)
+    assert _callbacks(paid.edit_message_reply_markup.call_args.kwargs["reply_markup"]) == [second]
+    again, _ = await _press(bail, jail, first, admin, markup)
+    again.answer.assert_awaited_once_with(JAIL_ERRORS["released"], show_alert=True)
+    assert _callbacks(again.edit_message_reply_markup.call_args.kwargs["reply_markup"]) == [second]
+    last, _ = await _press(bail, jail, second, admin, markup)
+    last.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+    assert jail.session.exec(select(ChatBank)).one().balance == 2 * jail.config.constants.jail_bail_price
+
+
+@pytest.mark.asyncio
+async def test_bail_from_jail_view_refreshes_prisoners_and_keeps_the_shop_owner(jail):
+    officer, challenger, payer = jail.players
+    _, initial = jail_handlers.build_jail_view(
+        jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants, NOW.date(),
+    )
+    data = next(code for code in _callbacks(initial) if code.startswith("jail_put_"))
+    await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
+    text, markup = jail_handlers.build_jail_view(
+        jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants, NOW.date(),
+    )
+    assert challenger.username in text
+    bail = next(code for code in _callbacks(markup) if code.startswith("jail_bail_"))
+
+    query, _ = await _press(jail_handlers.handle_jail_bail_callback, jail, bail, payer, markup)
+
+    edited = query.edit_message_text.call_args
+    assert "Камера пустая" in edited.args[0]
+    assert jail_handlers.JAIL_OFFICER_DONE in edited.args[0]
+    callbacks = _callbacks(edited.kwargs["reply_markup"])
+    assert bail not in callbacks
+    assert f"shop_back_{officer.tg_id}" in callbacks
+
+
 def test_prisoner_view_replaces_shop(jail):
     officer, challenger, _ = jail.players
     args = (jail.session, jail.game.id, challenger.id, challenger.tg_id, jail.config.constants)
-    assert jail_handlers.build_prisoner_view(*args) is None
+    assert jail_handlers.build_prisoner_view(*args, balance=50, active_effects={}) is None
 
     jail.session.add(JailSentence(
         game_id=jail.game.id, user_id=challenger.id, officer_id=officer.id, reason="duel",
         jailed_on=date(2026, 6, 17), expires_at=FAR,
     ))
     jail.session.commit()
-    text, markup = jail_handlers.build_prisoner_view(*args)
+    text, markup = jail_handlers.build_prisoner_view(*args, balance=50, active_effects={})
 
     assert "Ты сидишь" in text
+    assert "Запустить /pidor можно" in text
+    assert "на свободе и без просрочки" in text
+    assert "Без долга" not in text
     assert _callbacks(markup) == [f"shop_bank_{challenger.tg_id}", f"shop_jail_{challenger.tg_id}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["credit", "admin"])
+async def test_prisoner_shop_shows_remaining_debt_even_if_new_loans_are_disabled(jail, mocker, reason):
+    officer, player, _ = jail.players
+    today = NOW.date()
+    overdue = reason == "credit"
+    due = today - timedelta(days=1) if overdue else today + timedelta(days=2)
+    jail.session.add(CoinCredit(
+        game_id=jail.game.id, user_id=player.id, rate_bp=1400, term_days=7,
+        principal=50, interest=5, principal_paid=2, opened_date=due - timedelta(days=7),
+        due_on=due, overdue_since=due if overdue else None,
+    ))
+    jail.session.add(JailSentence(
+        game_id=jail.game.id, user_id=player.id, officer_id=officer.id, reason=reason,
+        jailed_on=today, expires_at=FAR,
+    ))
+    jail.session.commit()
+    mocker.patch("bot.handlers.game.config.get_config", return_value=jail.config)
+    mocker.patch.object(commands, "current_datetime", return_value=NOW)
+    send = AsyncMock()
+    update = SimpleNamespace(effective_chat=SimpleNamespace(id=CHAT_ID, send_message=send))
+    context = SimpleNamespace(db_session=jail.session, game=jail.game, tg_user=player)
+
+    await commands.pidorshop_cmd(update, context)
+
+    view = send.call_args.kwargs
+    assert view["parse_mode"] == "HTML"
+    assert "Баланс: 50" in view["text"] and "Без долга: -3" in view["text"]
+    assert ("Просрочка: 53" if overdue else "В долг: 53") in view["text"]
+    assert ("Погасишь долг" in view["text"]) is overdue
+    assert ("залог" in view["text"]) is not overdue
+    button = next(b for row in view["reply_markup"].inline_keyboard for b in row
+                  if b.callback_data == f"shop_credit_{player.tg_id}")
+    assert "Долг · 53" in button.text
 
 
 @pytest.fixture
@@ -410,6 +539,10 @@ async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
 
     query = MagicMock()
     query.data = jail_handlers.jail_bail_callback(sentence.id)
+    query.message.reply_markup = SimpleNamespace(
+        inline_keyboard=[[SimpleNamespace(callback_data=query.data)]],
+    )
+    query.edit_message_reply_markup = AsyncMock(side_effect=TelegramError("edit"))
     query.from_user.id = other.tg_id
     query.answer = AsyncMock(side_effect=TelegramError("answer"))
     send = AsyncMock(side_effect=TelegramError("send"))
@@ -422,6 +555,8 @@ async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
 
     send.assert_awaited_once()
     jail.sync.assert_awaited_once()
+    query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+    assert sentence.release_reason == "bail"
 
 
 # ─── Админский арест ─────────────────────────────────────────────────────────
@@ -569,6 +704,24 @@ async def test_admin_arrest_flow(jail):
     )
     send.assert_not_awaited()
     assert len(jail.session.exec(select(JailSentence)).all()) == 2
+
+
+@pytest.mark.asyncio
+async def test_jail_view_replaces_admin_arrest_with_next_date_only_for_listed_admin(jail):
+    admin, target, other = jail.players
+    jail.config.constants.jail_admin_usernames = [admin.username]
+    await _open(jail, admin)
+    await _toggle(jail, admin, target)
+    await _confirm(jail, admin)
+
+    for player in (admin, other):
+        text, keyboard = jail_handlers.build_jail_view(
+            jail.session, jail.game.id, player.id, player.tg_id, jail.config.constants,
+            NOW.date(), username=player.username,
+        )
+        assert jail_handlers.jail_admin_callback(player.tg_id) not in _callbacks(keyboard)
+        next_date = NOW.date() + timedelta(days=jail.config.constants.jail_admin_cooldown_days)
+        assert (f"{next_date:%d.%m}" in text) is (player == admin)
 
 
 @pytest.mark.asyncio

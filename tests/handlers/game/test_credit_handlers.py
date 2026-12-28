@@ -1,6 +1,5 @@
 """Tests for credit shop screens, callbacks and debtor restrictions in handlers."""
 import json
-import re
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -37,6 +36,7 @@ from bot.handlers.game.text_static import (
     CREDIT_ERROR_ALREADY_EXTENDED,
     CREDIT_ERROR_ALREADY_OPEN,
     CREDIT_ERROR_DISABLED,
+    CREDIT_ERROR_ONLY_INTEREST,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
 
@@ -63,7 +63,7 @@ def _config(**kwargs):
 
 def _credit(**kwargs):
     values = dict(
-        game_id=1, user_id=1, rate_bp=2100, term_days=7, principal=50, interest=5, penalty=0,
+        id=17, game_id=1, user_id=1, rate_bp=2100, term_days=7, principal=50, interest=5, penalty=0,
         principal_paid=0, interest_paid=0, penalty_paid=0,
         opened_date=date(2026, 6, 15), due_on=date(2026, 6, 22),
     )
@@ -71,24 +71,18 @@ def _credit(**kwargs):
     return CoinCredit(**values)
 
 
-def test_callback_patterns_do_not_overlap():
-    patterns = [
-        r'^shop_credit_\d+$', r'^shop_credit_t_\d+_\d+$', r'^shop_credit_a_\d+_\d+_\d+$',
-        r'^shop_credit_x_\d+_\d+_\d+$', r'^shop_credit_r_\d+$', r'^shop_credit_e_\d+$',
-        r'^shop_credit_e_ok_\d+$',
-    ]
+def test_credit_callbacks_fit_telegram_limit():
+    owner = 2 ** 52 - 1
+    row_id = 2 ** 31 - 1
+    due = _credit().due_on
+    offer = credit_handlers.CreditOffer(2100, 10, due.toordinal(), row_id)
     callbacks = [
-        credit_handlers.credit_callback(OWNER),
-        credit_handlers.credit_term_callback(7, OWNER),
-        credit_handlers.credit_amount_callback(7, 50, OWNER),
-        credit_handlers.credit_take_callback(7, 50, OWNER),
-        credit_handlers.credit_repay_callback(OWNER),
-        credit_handlers.credit_extend_callback(OWNER),
-        credit_handlers.credit_extend_confirm_callback(OWNER),
+        credit_handlers.credit_take_callback(14, 50, owner, offer),
+        credit_handlers.credit_repay_callback(owner, row_id, 100, 100),
+        credit_handlers.credit_extend_confirm_callback(owner, row_id, 7, 10, 10, due),
     ]
-    for index, callback in enumerate(callbacks):
-        assert [i for i, p in enumerate(patterns) if re.match(p, callback)] == [index]
-    assert parse_shop_callback_data(callbacks[0]) == ("credit", OWNER)
+    assert all(len(data.encode()) <= 64 for data in callbacks)
+    assert parse_shop_callback_data(credit_handlers.credit_callback(OWNER)) == ("credit", OWNER)
 
 
 def test_shop_button_visibility(mocker):
@@ -114,8 +108,19 @@ def test_credit_view(mocker, overdue_since, has_extend):
 
     assert "<b>55</b>" in text
     assert ("Просрочка" in text) is (overdue_since is not None)
-    assert f"shop_credit_r_{OWNER}" in _callbacks(keyboard)
+    assert credit_handlers.credit_repay_callback(OWNER, 17, 55, 20) in _callbacks(keyboard)
     assert (f"shop_credit_e_{OWNER}" in _callbacks(keyboard)) is has_extend
+
+
+def test_credit_with_only_interest_left_offers_repayment_instead_of_extension(mocker):
+    credit = _credit(principal_paid=50)
+    mocker.patch.object(credit_handlers, "get_balance", return_value=5)
+
+    text, keyboard = credit_handlers.build_credit_view(MagicMock(), credit, credit.opened_date, OWNER, 7)
+
+    assert "проценты 5" in text
+    assert credit_handlers.credit_repay_callback(OWNER, 17, 5, 5) in _callbacks(keyboard)
+    assert credit_handlers.credit_extend_callback(OWNER) not in _callbacks(keyboard)
 
 
 @pytest.fixture
@@ -156,7 +161,7 @@ async def test_repay_removes_tag_only_when_fully_paid(mock_update, handler_conte
     )
     mocker.patch.object(credit_handlers, "repay_credit", return_value=(True, reason, credit, 40))
     sync = mocker.patch.object(credit_handlers, "sync_status_tags", new_callable=AsyncMock)
-    query = _update(mock_update, f"shop_credit_r_{OWNER}")
+    query = _update(mock_update, credit_handlers.credit_repay_callback(OWNER, 17, 55, 40))
 
     await credit_handlers.handle_shop_credit_repay_callback(mock_update, handler_context)
 
@@ -187,6 +192,7 @@ def shop(mocker):
         mocker.patch("bot.handlers.game.credit_service.get_config_by_game_id", return_value=config)
         mocker.patch("bot.handlers.game.credit_service.get_key_rate", return_value=21.0)
         mocker.patch.object(credit_handlers, "get_config", return_value=config)
+        mocker.patch.object(credit_handlers, "get_key_rate", return_value=21.0)
         mocker.patch.object(credit_handlers, "current_datetime", return_value=datetime(2026, 6, 15, 12, 0))
         yield SimpleNamespace(
             session=session,
@@ -210,7 +216,7 @@ def _wallet(shop):
 @pytest.mark.asyncio
 async def test_take_handler_success_foreign_and_repeat(shop):
     handler = credit_handlers.handle_shop_credit_take_callback
-    data = credit_handlers.credit_take_callback(7, 50, OWNER)
+    data = await _offer(shop)
 
     foreign = await _press(handler, shop, data, user_id=5)
     foreign.answer.assert_awaited_once_with(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
@@ -228,19 +234,39 @@ async def test_take_handler_success_foreign_and_repeat(shop):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_old_extension_button_cannot_charge_the_last_interest(shop, confirm):
+    await _take_offer(shop)
+    credit = shop.session.exec(select(CoinCredit)).one()
+    credit.principal_paid = credit.principal
+    shop.session.add(credit)
+    shop.session.commit()
+    before = _wallet(shop)
+    if confirm:
+        handler = credit_handlers.handle_shop_credit_extend_confirm_callback
+        data = f"shop_credit_e_ok_{OWNER}"
+    else:
+        handler = credit_handlers.handle_shop_credit_extend_callback
+        data = credit_handlers.credit_extend_callback(OWNER)
+
+    query = await _press(handler, shop, data)
+
+    query.answer.assert_awaited_once_with(CREDIT_ERROR_ONLY_INTEREST, show_alert=True)
+    query.edit_message_text.assert_not_awaited()
+    assert _wallet(shop) == before
+
+
+@pytest.mark.asyncio
 async def test_extend_handlers_success_foreign_and_repeat(shop):
-    await _press(
-        credit_handlers.handle_shop_credit_take_callback, shop,
-        credit_handlers.credit_take_callback(7, 50, OWNER),
-    )
+    await _take_offer(shop)
     handler = credit_handlers.handle_shop_credit_extend_confirm_callback
-    data = credit_handlers.credit_extend_confirm_callback(OWNER)
 
     preview = await _press(
         credit_handlers.handle_shop_credit_extend_callback, shop,
         credit_handlers.credit_extend_callback(OWNER),
     )
     preview.edit_message_text.assert_awaited_once()
+    data = preview.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
 
     foreign = await _press(handler, shop, data, user_id=5)
     foreign.answer.assert_awaited_once_with(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
@@ -389,3 +415,165 @@ def test_credit_button_follows_deposit(monkeypatch):
     )
     callbacks = _callbacks(create_shop_keyboard(OWNER, -1001, {}))
     assert callbacks.index(f"shop_credit_{OWNER}") == callbacks.index(f"shop_deposit_{OWNER}") + 1
+
+
+# Проверяем кнопки с экрана игрока, включая старые сообщения из второго окна магазина.
+async def _credit_screen(shop):
+    query = await _press(
+        credit_handlers.handle_shop_credit_callback, shop, credit_handlers.credit_callback(OWNER),
+    )
+    return query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
+
+
+async def _offer(shop, amount=50):
+    query = await _press(
+        credit_handlers.handle_shop_credit_amount_callback, shop,
+        credit_handlers.credit_amount_callback(7, amount, OWNER),
+    )
+    return query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+
+
+async def _take_offer(shop, amount=50):
+    data = await _offer(shop, amount)
+    await _press(credit_handlers.handle_shop_credit_take_callback, shop, data)
+    return data
+
+
+@pytest.mark.asyncio
+async def test_payment_never_exceeds_button_and_requires_fresh_choice(shop):
+    from bot.handlers.game.coin_service import add_coins
+    from bot.handlers.game.shop_service import spend_coins
+
+    await _take_offer(shop)
+    year = credit_handlers.current_datetime().year
+    spend_coins(shop.session, shop.game.id, shop.user.id, _wallet(shop) - 2, year, "test_spend")
+    button = (await _credit_screen(shop))[0][0]
+    assert " 2 " in button.text
+    add_coins(shop.session, shop.game.id, shop.user.id, 10, year, "achievement_test")
+    query = await _press(credit_handlers.handle_shop_credit_repay_callback, shop, button.callback_data)
+    assert _wallet(shop) == 12
+    assert query.answer.await_args.kwargs["show_alert"]
+    refreshed = query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert " 12 " in refreshed.text
+    await _press(credit_handlers.handle_shop_credit_repay_callback, shop, refreshed.callback_data)
+    assert _wallet(shop) == 0
+    add_coins(shop.session, shop.game.id, shop.user.id, 12, year, "test_income")
+    await _press(credit_handlers.handle_shop_credit_repay_callback, shop, refreshed.callback_data)
+    assert _wallet(shop) == 12  # Второе нажатие после пополнения не повторяет частичный платёж.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["repay", "extend"])
+async def test_old_credit_controls_cannot_spend_on_another_loan(shop, mocker, operation):
+    from bot.handlers.game.credit_service import repay_credit
+
+    mocker.patch.object(credit_handlers, "sync_status_tags", new_callable=AsyncMock)
+    await _take_offer(shop, 10)
+    keyboard = await _credit_screen(shop)
+    if operation == "repay":
+        old = keyboard[0][0].callback_data
+        confirm = credit_handlers.handle_shop_credit_repay_callback
+    else:
+        preview = await _press(
+            credit_handlers.handle_shop_credit_extend_callback, shop, keyboard[1][0].callback_data,
+        )
+        old = preview.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        confirm = credit_handlers.handle_shop_credit_extend_confirm_callback
+    assert repay_credit(shop.session, shop.game.id, shop.user.id, credit_handlers._today())[0]
+    await _take_offer(shop, 50)
+    before = _wallet(shop)
+    query = await _press(confirm, shop, old)
+    assert _wallet(shop) == before
+    assert query.answer.await_args.kwargs["show_alert"]
+    active = shop.session.exec(select(CoinCredit).where(CoinCredit.status == "open")).one()
+    assert active.principal == 50 and active.extended_on is None and active.principal_paid == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["rate", "date", "replay"])
+async def test_issue_requires_current_quote(shop, change):
+    from datetime import timedelta
+    from bot.handlers.game.credit_service import repay_credit
+
+    if change == "rate":
+        credit_handlers.get_key_rate.return_value = 14.0
+    offer = await _offer(shop)
+    count = 0
+    if change == "rate":
+        credit_handlers.get_key_rate.return_value = 21.0
+    elif change == "date":
+        credit_handlers.current_datetime.return_value += timedelta(days=1)
+    else:
+        await _press(credit_handlers.handle_shop_credit_take_callback, shop, offer)
+        assert repay_credit(shop.session, shop.game.id, shop.user.id, credit_handlers._today())[0]
+        count = 1
+    before = _wallet(shop)
+    refreshed = await _press(credit_handlers.handle_shop_credit_take_callback, shop, offer)
+    assert _wallet(shop) == before
+    assert len(shop.session.exec(select(CoinCredit)).all()) == count
+    assert refreshed.answer.await_args.kwargs["show_alert"]
+    assert "<b>55</b>" in refreshed.edit_message_text.await_args.args[0]
+    new = refreshed.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    assert new != offer
+    await _press(credit_handlers.handle_shop_credit_take_callback, shop, new)
+    assert _wallet(shop) == before + 50
+    loan = shop.session.exec(select(CoinCredit).where(CoinCredit.status == "open")).one()
+    assert loan.interest == 5
+    assert loan.due_on == credit_handlers._today() + timedelta(days=7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler,data", [
+    (credit_handlers.handle_shop_credit_take_callback, f"shop_credit_x_7_50_{OWNER}"),
+    (credit_handlers.handle_shop_credit_repay_callback, f"shop_credit_r_{OWNER}"),
+    (credit_handlers.handle_shop_credit_extend_confirm_callback, f"shop_credit_e_ok_{OWNER}"),
+])
+async def test_legacy_confirmation_only_refreshes_terms(shop, handler, data):
+    if handler != credit_handlers.handle_shop_credit_take_callback:
+        await _take_offer(shop)
+    before = _wallet(shop)
+    query = await _press(handler, shop, data)
+    assert _wallet(shop) == before
+    query.answer.assert_awaited_once_with(credit_handlers.SHOP_QUOTE_CHANGED, show_alert=True)
+    keyboard = query.edit_message_text.await_args.kwargs["reply_markup"]
+    assert data not in _callbacks(keyboard)
+
+
+@pytest.mark.asyncio
+async def test_repaying_a_loan_cannot_silently_change_the_opponents_stake(shop, mocker):
+    from bot.app.models import CoinDuel
+    from bot.handlers.game import duel_handlers as duel
+    from bot.handlers.game.credit_service import repay_credit
+
+    config = _config(duel_enabled=True)
+    mocker.patch.object(duel, "get_config", return_value=config)
+    mocker.patch.object(duel, "current_datetime", credit_handlers.current_datetime)
+    mocker.patch("bot.handlers.game.duel_service.get_config_by_game_id", return_value=config)
+    target = TGUser(tg_id=OWNER + 1, first_name="Opponent")
+    session, game_id = shop.session, shop.game.id
+    session.add(target)
+    session.flush()
+    session.add(GamePlayer(game_id=game_id, user_id=target.id, is_active=True))
+    session.add(PidorCoinTransaction(
+        game_id=game_id, user_id=target.id, amount=300, year=credit_handlers._today().year, reason="seed",
+    ))
+    session.commit()
+    await _take_offer(shop)
+
+    def twenty(query):
+        rows = query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
+        return next(button for row in rows for button in row if button.text.startswith("20 "))
+
+    screen = await _press(duel.handle_shop_duel_target_callback, shop, duel.duel_target_callback(target.id, OWNER))
+    old = twenty(screen)
+    assert old.text == "20 против 40 🪙"
+    assert repay_credit(session, game_id, shop.user.id, credit_handlers._today())[0]
+    refreshed = await _press(duel.handle_shop_duel_stake_callback, shop, old.callback_data)
+    assert session.exec(select(CoinDuel)).first() is None
+    assert (_wallet(shop), get_balance(session, game_id, target.id)) == (95, 300)
+    refreshed.answer.assert_awaited_once_with(credit_handlers.SHOP_QUOTE_CHANGED, show_alert=True)
+    new = twenty(refreshed)
+    assert new.text == "20 против 60 🪙"
+    await _press(duel.handle_shop_duel_stake_callback, shop, new.callback_data)
+    assert (_wallet(shop), get_balance(session, game_id, target.id)) == (75, 240)
+    assert session.exec(select(CoinDuel)).one().target_stake == 60

@@ -7,7 +7,7 @@ import asyncio
 from sqlmodel import select
 from telegram.error import BadRequest
 
-from bot.app.models import GamePlayer, TGUser
+from bot.app.models import Game, GamePlayer, TGUser
 
 
 def get_active_players(db_session, game_id: int) -> list:
@@ -29,30 +29,36 @@ def get_deactivated_player_ids(db_session, game_id: int) -> set:
     return set(db_session.exec(stmt).all())
 
 
+def _set_player_active(db_session, game_id: int, user_id: int, active: bool) -> None:
+    """Смена статуса и пауза кредита фиксируются одной транзакцией."""
+    from bot.handlers.game.commands import current_datetime
+    from bot.handlers.game.credit_service import get_open_credit, sync_credit_activity
+
+    db_session.exec(select(Game.id).where(Game.id == game_id).with_for_update()).first()
+    player = db_session.exec(
+        select(GamePlayer).where(
+            GamePlayer.game_id == game_id,
+            GamePlayer.user_id == user_id,
+        ).execution_options(populate_existing=True)
+    ).first()
+    if player is None or player.is_active == active:
+        return
+    player.is_active = active
+    db_session.add(player)
+    credit = get_open_credit(db_session, game_id, user_id)
+    if credit is not None:
+        sync_credit_activity(db_session, credit, active, current_datetime().date())
+    db_session.commit()
+
+
 def deactivate_player(db_session, game_id: int, user_id: int) -> None:
     """Деактивирует игрока в данной игре."""
-    stmt = select(GamePlayer).where(
-        GamePlayer.game_id == game_id,
-        GamePlayer.user_id == user_id,
-    )
-    game_player = db_session.exec(stmt).first()
-    if game_player and game_player.is_active:
-        game_player.is_active = False
-        db_session.add(game_player)
-        db_session.commit()
+    _set_player_active(db_session, game_id, user_id, False)
 
 
 def reactivate_player(db_session, game_id: int, user_id: int) -> None:
     """Реактивирует деактивированного игрока."""
-    stmt = select(GamePlayer).where(
-        GamePlayer.game_id == game_id,
-        GamePlayer.user_id == user_id,
-    )
-    game_player = db_session.exec(stmt).first()
-    if game_player and not game_player.is_active:
-        game_player.is_active = True
-        db_session.add(game_player)
-        db_session.commit()
+    _set_player_active(db_session, game_id, user_id, True)
 
 
 async def check_player_membership(bot, chat_id: int, db_session, game_id: int, player) -> None:

@@ -40,6 +40,7 @@ from bot.handlers.game.credit_service import (
     get_debt_left,
     get_earned_30d,
     get_issued_total,
+    get_open_credit,
     get_unmarked_debtor_ids,
     open_credit,
     repay_credit,
@@ -48,6 +49,7 @@ from bot.handlers.game.credit_service import (
 from bot.handlers.game.deposit_service import open_deposit
 from bot.handlers.game.duel_service import create_duel, get_duel_targets, get_duel_wealths
 from bot.handlers.game.economy_pilot_service import execute_coin_rain
+from bot.handlers.game.membership_service import deactivate_player, reactivate_player
 from bot.handlers.game.reroll_service import execute_reroll
 from bot.handlers.game.roulette_service import open_table, place_bet
 from bot.handlers.game.shop_service import process_purchase
@@ -319,6 +321,51 @@ def test_extension_once(credit_session, env):
     assert extend_credit(session, game.id, players[0].id, TODAY)[1] == "already_extended"
 
 
+def test_extension_cannot_leave_an_open_credit_with_zero_debt(credit_session, env):
+    session, game, players = credit_session
+    player = players[0]
+    credit = _take(session, game, player)
+    _give(session, game, player, -SEED[0])
+    assert repay_credit(session, game.id, player.id, TODAY)[1] == "partial"
+    assert get_debt_left(credit) == credit.interest
+    _give(session, game, player, credit.interest)
+
+    before = _total_money(session, game)
+    success, reason, _, paid = extend_credit(session, game.id, player.id, TODAY)
+    assert (success, reason, paid) == (False, "only_interest", 0)
+    assert credit.extended_on is None
+    assert get_balance(session, game.id, player.id) == credit.interest
+    assert repay_credit(session, game.id, player.id, TODAY)[1] == "repaid"
+    assert get_credit_block(session, game.id, player.id) is None
+    assert _total_money(session, game) == before
+
+
+@pytest.mark.parametrize("new_loan", [False, True])
+def test_paid_credit_is_closed_on_draw_or_new_loan(credit_session, env, new_loan):
+    session, game, players = credit_session
+    player = players[0]
+    credit = _take(session, game, player)
+    repay_credit(session, game.id, player.id, TODAY)
+    # Состояние после продления кредита с погашенным телом в прежней версии.
+    credit.status = "open"
+    credit.closed_at = None
+    credit.extended_on = TODAY
+    session.add(credit)
+    session.commit()
+    before = _bank(session, game), get_balance(session, game.id, player.id)
+
+    assert get_open_credit(session, game.id, player.id) is None
+    assert get_credit_block(session, game.id, player.id) is None
+    if new_loan:
+        new_credit = _take(session, game, player, amount=10)
+        assert new_credit.id != credit.id
+        assert (_bank(session, game), get_balance(session, game.id, player.id)) == (before[0] - 10, before[1] + 10)
+    else:
+        assert _settle(session, game, TODAY + timedelta(days=1)) == []
+        assert (_bank(session, game), get_balance(session, game.id, player.id)) == before
+    assert credit.status == "repaid" and credit.closed_at is not None
+
+
 def test_extension_is_refused_on_due_day_and_when_overdue(credit_session, env):
     session, game, players = credit_session
     _take(session, game, players[0], term=1)
@@ -406,6 +453,34 @@ def test_arrested_deposit_gives_one_grace(credit_session, env):
     assert deposit.status == "open"
 
     assert [e.kind for e in _settle(session, game, TODAY + timedelta(days=2))] == [EVENT_OVERDUE]
+
+
+@pytest.mark.parametrize("draw_while_away", [False, True])
+def test_credit_pause_follows_recorded_membership_even_between_draws(credit_session, env, mocker, draw_while_away):
+    session, game, players = credit_session
+    player = players[0]
+    loan = _take(session, game, player)
+    original_due = loan.due_on
+    left = TODAY + timedelta(days=2)
+    returned = original_due + timedelta(days=1)
+    clock = mocker.patch("bot.handlers.game.commands.current_datetime")
+    clock.return_value = datetime.combine(left, datetime.min.time())
+    deactivate_player(session, game.id, player.id)
+    assert loan.frozen_on == left
+    clock.return_value += timedelta(days=1)
+    deactivate_player(session, game.id, player.id)
+    if draw_while_away:
+        assert _settle(session, game, original_due) == []
+    assert loan.frozen_on == left
+    clock.return_value = datetime.combine(returned, datetime.min.time())
+    reactivate_player(session, game.id, player.id)
+    clock.return_value += timedelta(days=1)
+    reactivate_player(session, game.id, player.id)
+    assert loan.frozen_on is None
+    assert loan.due_on == original_due + (returned - left)
+    assert _settle(session, game, returned + timedelta(days=1)) == []
+    assert get_debt_left(loan) == 55
+    assert [event.kind for event in _settle(session, game, loan.due_on)] == [EVENT_REPAID]
 
 
 def test_absent_player_is_frozen(credit_session, env):

@@ -2,7 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import AcceptedGiftTypes, Chat, ChatFullInfo, Message, MessageEntity, Update, User
+from telegram import AcceptedGiftTypes, CallbackQuery, Chat, ChatFullInfo, Message, MessageEntity, Update, User
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import (
     Application, CallbackContext, CommandHandler, ContextTypes, ExtBot,
@@ -11,7 +11,8 @@ from telegram.ext import (
 
 from bot.command_handler import AliasCommandHandler, load_bot_username_aliases
 from bot.dispatcher import init_dispatcher
-from bot.handlers.game.commands import current_datetime
+from bot.handlers.game import credit_handlers, duel_handlers
+from bot.handlers.game.commands import current_datetime, handle_shop_transfer_amount_callback
 from bot.handlers.game.config import ChatConfig, GameConstants
 
 
@@ -70,6 +71,37 @@ def handler_for(application, command):
         handler for handler in application.handlers[0]
         if isinstance(handler, CommandHandler) and command in handler.commands
     )
+
+
+@pytest.mark.parametrize('data,expected', [
+    ('shop_transfer_amount_2_43_456', handle_shop_transfer_amount_callback),
+    ('shop_pay_2_43_456_6', handle_shop_transfer_amount_callback),
+    (duel_handlers.duel_callback(456), duel_handlers.handle_shop_duel_callback),
+    (duel_handlers.duel_target_callback(10, 456), duel_handlers.handle_shop_duel_target_callback),
+    ('shop_duel_x_10_20_456', duel_handlers.handle_shop_duel_stake_callback),
+    (duel_handlers.duel_stake_callback(10, 20, 60, 2027, 1, 456), duel_handlers.handle_shop_duel_stake_callback),
+    (duel_handlers.police_callback(456), duel_handlers.handle_shop_police_callback),
+    ('shop_police_ok_456', duel_handlers.handle_shop_police_confirm_callback),
+    (duel_handlers.police_confirm_callback(30, 2027, 1, 456), duel_handlers.handle_shop_police_confirm_callback),
+    (credit_handlers.credit_callback(456), credit_handlers.handle_shop_credit_callback),
+    (credit_handlers.credit_term_callback(7, 456), credit_handlers.handle_shop_credit_term_callback),
+    (credit_handlers.credit_amount_callback(7, 50, 456), credit_handlers.handle_shop_credit_amount_callback),
+    (credit_handlers.credit_extend_callback(456), credit_handlers.handle_shop_credit_extend_callback),
+    ('shop_credit_x_7_50_456', credit_handlers.handle_shop_credit_take_callback),
+    (credit_handlers.credit_take_callback(7, 50, 456, credit_handlers.CreditOffer(1400, 4, 740000, 0)),
+     credit_handlers.handle_shop_credit_take_callback),
+    ('shop_credit_r_456', credit_handlers.handle_shop_credit_repay_callback),
+    (credit_handlers.credit_repay_callback(456, 17, 54, 2), credit_handlers.handle_shop_credit_repay_callback),
+    ('shop_credit_e_ok_456', credit_handlers.handle_shop_credit_extend_confirm_callback),
+    (credit_handlers.credit_extend_confirm_callback(456, 17, 7, 4, 4, current_datetime().date()),
+     credit_handlers.handle_shop_credit_extend_confirm_callback),
+])
+def test_shop_buttons_route_to_their_handler(application, data, expected):
+    query = CallbackQuery(id='1', from_user=User(id=456, first_name='Player', is_bot=False),
+                          chat_instance='chat', data=data)
+    update = Update(1, callback_query=query)
+    matches = [handler.callback for handler in application.handlers[0] if handler.check_update(update)]
+    assert matches == [expected]
 
 
 @pytest.mark.parametrize('suffix', [

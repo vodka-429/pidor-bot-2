@@ -178,7 +178,10 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_predict_cancel_callback, pattern=r'^shop_cancel_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_transfer_callback, pattern=r'^shop_transfer_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_transfer_select_callback, pattern=r'^shop_transfer_select_\d+_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_transfer_amount_callback, pattern=r'^shop_transfer_amount_\d+_\d+_\d+$'))
+    application.add_handler(CallbackQueryHandler(
+        handle_shop_transfer_amount_callback,
+        pattern=r'^(?:shop_pay_\d+_\d+_\d+_\d+|shop_transfer_amount_\d+_\d+_\d+)$',
+    ))
     application.add_handler(CallbackQueryHandler(handle_shop_bank_callback, pattern=r'^shop_bank_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_help_callback, pattern=r'^shop_help_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_achievements_callback, pattern=r'^shop_achievements_\d+$'))
@@ -199,9 +202,9 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_draft_cancel_callback, pattern=r'^shop_(phrase|title)_clear_draft_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_duel_callback, pattern=r'^shop_duel_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_duel_target_callback, pattern=r'^shop_duel_t_\d+_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_duel_stake_callback, pattern=r'^shop_duel_x_\d+_\d+_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_duel_stake_callback, pattern=r'^shop_duel_x_\d+_\d+_(?:\d+_\d+_\d+_)?\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_police_callback, pattern=r'^shop_police_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_police_confirm_callback, pattern=r'^shop_police_ok_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_police_confirm_callback, pattern=r'^shop_police_ok_(?:\d+_\d+_\d+_)?\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_callback, pattern=r'^shop_deposit_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_term_callback, pattern=r'^shop_deposit_t_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_deposit_open_callback, pattern=r'^shop_deposit_x_\d+_\d+_\d+$'))
@@ -210,10 +213,10 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_credit_callback, pattern=r'^shop_credit_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_term_callback, pattern=r'^shop_credit_t_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_amount_callback, pattern=r'^shop_credit_a_\d+_\d+_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_credit_take_callback, pattern=r'^shop_credit_x_\d+_\d+_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_credit_repay_callback, pattern=r'^shop_credit_r_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_take_callback, pattern=r'^shop_credit_x_\d+_\d+_(?:\d+_\d+_\d+_\d+_)?\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_repay_callback, pattern=r'^shop_credit_r_(?:\d+_\d+_\d+_)?\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_callback, pattern=r'^shop_credit_e_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_confirm_callback, pattern=r'^shop_credit_e_ok_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_confirm_callback, pattern=r'^shop_credit_e_ok_(?:\d+_\d+_\d+_\d+_\d+_)?\d+$'))
 
     application.add_handler(CallbackQueryHandler(handle_shop_jail_callback, pattern=r'^shop_jail_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_jail_put_callback, pattern=r'^jail_put_\d+_(duel|credit)_\d+$'))

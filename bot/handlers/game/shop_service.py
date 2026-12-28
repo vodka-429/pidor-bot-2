@@ -345,7 +345,10 @@ def get_shop_items(chat_id: int = 0) -> List[Dict[str, any]]:
             'name': DUEL_SHOP_NAME,
             'short_name': DUEL_SHOP_NAME,
             'price': None,
-            'description': DUEL_SHOP_DESCRIPTION,
+            'description': DUEL_SHOP_DESCRIPTION + (
+                ' Участковый сам не может вызвать на дуэль, но его вызвать можно.'
+                if constants.jail_enabled else ''
+            ),
             'callback_data': 'shop_duel'
         })
         items.append({
@@ -680,6 +683,7 @@ def get_active_effects(db_session, game_id: int, user_id: int, current_date: dat
         - immunity_date: str - дата действия защиты (если активна)
         - double_chance_bought_today: bool - куплен ли двойной шанс на завтра
         - prediction_exists: bool - есть ли предсказание на завтра
+        - is_officer: bool - действующий участковый
     """
     from bot.app.models import DoubleChancePurchase, Prediction
 
@@ -725,7 +729,10 @@ def get_active_effects(db_session, game_id: int, user_id: int, current_date: dat
             from bot.handlers.game.shop_helpers import format_date_readable
             immunity_cooldown_until = format_date_readable(cooldown_end.year, cooldown_end.timetuple().tm_yday)
 
+    from bot.handlers.game.jail_service import get_officer
+    officer = get_officer(db_session, game_id)
     return {
+        'is_officer': officer is not None and officer.user_id == user_id,
         'immunity_active': immunity_active,
         'immunity_date': immunity_date,
         'immunity_on_cooldown': immunity_on_cooldown,
