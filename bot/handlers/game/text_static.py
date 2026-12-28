@@ -686,6 +686,7 @@ DUEL_ANNOUNCEMENT = (
     "{target}, денег уже нет - они в общаке."
 )
 DUEL_RESULT_HEADER = "🥊 <b>Раз на раз за гаражами:</b>"
+DUEL_JAIL_REFUND_LINE = "🔒 {challenger} и {target} - бой отменён из-за ареста. Ставки вернули обоим."
 DUEL_RESULT_LINE = (
     "{winner} 🎲{winner_roll} дал пизды {loser} 🎲{loser_roll} "
     "и уходит с {pot} 💰 (−{fee} в банк)"
@@ -763,6 +764,7 @@ def police_shop_description(constants) -> str:
 
 DUEL_ERROR_TARGET_NOT_RICHER = "❌ Этот уже богаче не станет - выбирай того, у кого больше"
 DUEL_ERROR_TARGET_BUSY = "❌ У {target} на этот розыгрыш уже есть разборка"
+DUEL_ERROR_TARGET_JAILED = "🔒 {target} сидит. Пока не выйдет, вызвать на дуэль нельзя."
 DUEL_ERROR_ALREADY_CHALLENGED = "❌ Ты сегодня уже звал кого-то"
 DUEL_ERROR_ALREADY_IN_DUEL = "❌ У тебя на этот розыгрыш уже есть разборка"
 DUEL_ERROR_POLICE_ON_DUTY = "❌ Менты уже дежурят у гаражей"
@@ -1031,7 +1033,8 @@ JAIL_OFFICER_NOBODY = "Право на посадку есть. Пока саж�
 JAIL_PUT_BUTTON = "🚓 {user} - {reason}"
 JAIL_BAIL_BUTTON = "💸 Залог за {user} - {price} 🪙"
 JAIL_DRAW_RULE = "Пока есть игроки на свободе, победителя выбирают среди них."
-JAIL_YEAR_END_RULE = "31 декабря играют все, даже из камеры. Двойные шансы действуют."
+JAIL_YEAR_END_RULE = "За звание пидора дня 31 декабря играют все, даже из камеры. Двойные шансы действуют."
+JAIL_DUEL_RULE = "🥊 Дуэли только на свободе. Если к бою кто-то ещё сидит, ставки вернут обоим."
 JAIL_ANNOUNCEMENT = (
     "🚓 Участковый {officer} сажает {target} {reason}.\n"
     "До конца ближайшего розыгрыша покупки и казино закрыты.\n{draw_rule}"

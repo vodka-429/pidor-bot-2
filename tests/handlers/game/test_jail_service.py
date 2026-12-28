@@ -31,7 +31,7 @@ from bot.app.models import (
     RouletteTable,
     TGUser,
 )
-from bot.handlers.game import jail_service
+from bot.handlers.game import duel_service, jail_service
 from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.credit_service import (
@@ -40,8 +40,8 @@ from bot.handlers.game.credit_service import (
     open_credit,
     repay_credit,
 )
-from bot.handlers.game.deposit_service import open_deposit
-from bot.handlers.game.duel_service import create_duel
+from bot.handlers.game.deposit_service import is_deposit_arrested, open_deposit
+from bot.handlers.game.duel_service import create_duel, format_duels_block, resolve_duels_for_day
 from bot.handlers.game.economy_pilot_service import execute_coin_rain, validate_telegram_title
 from bot.handlers.game.reroll_service import execute_reroll
 from bot.handlers.game.roulette_service import open_table, place_bet
@@ -778,6 +778,119 @@ def test_officer_cannot_challenge_but_can_be_challenged(db):
 
     assert create_duel(db.session, db.game.id, officer.id, db.players[2].id, 2, TODAY)[1] == "officer"
     assert create_duel(db.session, db.game.id, db.players[3].id, officer.id, 2, TODAY)[1] == "success"
+
+
+def test_jailed_target_cannot_be_challenged_until_release(db):
+    challenger, target = db.players[1:3]
+    _transaction(db, target, "seed", NOW, amount=200)
+    sentence = _sentence(db, target, reason="admin")
+    args = (db.session, db.game.id, challenger.id, target.id, 20, TODAY)
+    assert create_duel(*args)[1] == "target_jailed"
+    assert not db.session.exec(select(CoinDuel)).all()
+    assert (_wallet(db, challenger), _wallet(db, target)) == (100, 300)
+
+    assert jail_service.pay_bail(db.session, db.game.id, sentence.id, db.players[3].id, YEAR, NOW)[0]
+    assert create_duel(*args)[0]
+
+
+@pytest.mark.parametrize("role,reason", [("challenger", "duel"), ("target", "credit"), ("both", "admin")])
+def test_only_duels_with_prisoners_are_refunded_once(db, mocker, role, reason):
+    _, challenger, target, other, rival = db.players
+    challenger.username = "A&B"
+    _transaction(db, target, "seed", NOW, amount=200)
+    _transaction(db, rival, "seed", NOW, amount=100)
+    _, _, cancelled = create_duel(db.session, db.game.id, challenger.id, target.id, 20, TODAY)
+    _, _, played = create_duel(db.session, db.game.id, other.id, rival.id, 10, TODAY)
+    assert (_wallet(db, challenger), _wallet(db, target)) == (80, 240)
+    if role in ("challenger", "both"):
+        _sentence(db, challenger, reason=reason)
+    if role in ("target", "both"):
+        _sentence(db, target, reason=reason)
+    roll = mocker.patch.object(duel_service, "roll_die", side_effect=[6, 1])
+    mocker.patch.object(duel_service, "calculate_commission_amount", return_value=2)
+    args = (db.session, db.game.id, YEAR, DAY_OF_YEAR + 1, YEAR)
+    results = resolve_duels_for_day(*args)
+    db.session.commit()
+
+    assert results == [cancelled, played]
+    assert cancelled.status == "cancelled" and cancelled.resolved_at is not None
+    assert cancelled.winner_id is cancelled.challenger_roll is cancelled.target_roll is None
+    assert cancelled.commission == 0
+    assert played.status == "resolved" and played.winner_id == other.id and roll.call_count == 2
+    assert (_wallet(db, challenger), _wallet(db, target), _bank(db)) == (100, 300, 502)
+    text = format_duels_block(db.session, results)
+    assert "A&amp;B" in text and "p2" in text and "ставки вернули" in text.lower()
+    assert text.count("🎲") == 2 and "None" not in text
+    assert resolve_duels_for_day(*args) == []
+    refunds = db.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == "duel_refund")).all()
+    assert sorted(tx.amount for tx in refunds) == [20, 60]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_disabled_jail_or_expired_sentence_does_not_block_or_cancel_duel(db, mocker, enabled):
+    challenger, target = db.players[1:3]
+    mocker.patch.object(jail_service, "datetime", wraps=datetime).utcnow.return_value = NOW
+    _transaction(db, target, "seed", NOW, amount=100)
+    _sentence(db, target, reason="admin", expires_at=NOW if enabled else FAR)
+    db.config.constants.jail_enabled = enabled
+    _, _, duel = create_duel(db.session, db.game.id, challenger.id, target.id, 10, TODAY)
+    mocker.patch.object(duel_service, "roll_die", side_effect=[2, 5])
+    mocker.patch.object(duel_service, "calculate_commission_amount", return_value=1)
+    resolve_duels_for_day(db.session, db.game.id, YEAR, DAY_OF_YEAR + 1, YEAR)
+    assert duel.status == "resolved" and duel.winner_id == target.id
+
+
+@pytest.mark.parametrize("bail", [False, True])
+def test_officer_can_arrest_own_challenger_and_bail_saves_the_duel(db, mocker, bail):
+    officer, challenger, payer = db.players[:3]
+    mocker.patch.object(jail_service, "datetime", wraps=datetime).utcnow.return_value = NOW
+    _officer(db, officer)
+    _transaction(db, officer, "seed", NOW, amount=200)
+    _, _, duel = create_duel(db.session, db.game.id, challenger.id, officer.id, 20, TODAY)
+    assert _jail(db, challenger) == "success"
+    assert duel.status == "pending" and _wallet(db, officer) == 240
+    sentence = db.session.exec(select(JailSentence)).one()
+    if bail:
+        assert jail_service.pay_bail(db.session, db.game.id, sentence.id, payer.id, YEAR, NOW)[0]
+    roll = mocker.patch.object(duel_service, "roll_die", side_effect=[6, 1])
+    mocker.patch.object(duel_service, "calculate_commission_amount", return_value=2)
+    resolve_duels_for_day(db.session, db.game.id, YEAR, DAY_OF_YEAR + 1, YEAR)
+    db.session.commit()
+    if bail:
+        assert duel.status == "resolved" and duel.winner_id == challenger.id
+        assert _wallet(db, challenger) == 158 and _bank(db) == 500 + db.config.constants.jail_bail_price + 2
+    else:
+        roll.assert_not_called()
+        assert duel.status == "cancelled" and _wallet(db, challenger) == 100
+        assert _wallet(db, officer) == 300 and _bank(db) == 500
+
+
+@pytest.mark.parametrize("wallet", [0, 5])
+def test_refund_releases_deposit_and_returns_only_wallet_part_in_original_year(db, mocker, wallet):
+    challenger, target = db.players[1:3]
+    today = TODAY.replace(month=12, day=31)
+    tomorrow = today + timedelta(days=1)
+    _transaction(db, challenger, "adjustment", NOW, amount=-50)
+    _transaction(db, target, "seed", NOW, amount=wallet)
+    _, _, deposit = open_deposit(db.session, db.game.id, target.id, 100, 7, today)
+    before_bank = _bank(db)
+    _, _, duel = create_duel(db.session, db.game.id, challenger.id, target.id, 10, today)
+    assert duel.target_deposit_part == duel.target_stake - wallet > 0
+    assert is_deposit_arrested(db.session, deposit, tomorrow)
+    _sentence(db, target, reason="admin", jailed_on=today)
+    args = (db.session, db.game.id, tomorrow.year, 1, tomorrow.year)
+    roll = mocker.patch.object(duel_service, "roll_die", side_effect=AssertionError("unexpected roll"))
+    resolve_duels_for_day(*args)
+    db.session.rollback()
+    assert duel.status == "pending" and is_deposit_arrested(db.session, deposit, tomorrow)
+    assert (_wallet(db, challenger), _wallet(db, target)) == (40, 0)
+    resolve_duels_for_day(*args)
+    db.session.commit()
+    roll.assert_not_called()
+    assert not is_deposit_arrested(db.session, deposit, tomorrow) and deposit.status == "open"
+    assert (_wallet(db, challenger), _wallet(db, target), _bank(db)) == (50, wallet, before_bank)
+    refunds = db.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == "duel_refund")).all()
+    assert all(tx.year == today.year for tx in refunds) and sum(tx.amount for tx in refunds) == 10 + wallet
 
 
 @pytest.mark.parametrize("title", ["зек", "Участковый", "должник"])

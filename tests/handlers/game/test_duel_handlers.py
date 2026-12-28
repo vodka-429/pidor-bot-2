@@ -147,7 +147,9 @@ async def test_busy_target_cannot_be_selected_from_old_menu(mock_update, mock_co
     mock_context.db_session.get.return_value = SimpleNamespace(full_username=lambda: "@target")
     config = ChatConfig(chat_id=-1001, constants=GameConstants(duel_enabled=True))
     with patch("bot.handlers.game.duel_handlers.get_config", return_value=config), patch(
-        "bot.handlers.game.duel_handlers.get_player_duel", side_effect=[None, object()]
+        "bot.handlers.game.duel_handlers.get_player_duel", return_value=None
+    ), patch(
+        "bot.handlers.game.duel_handlers.get_target_block", return_value="target_busy"
     ):
         await handle_shop_duel_target_callback(mock_update, mock_context)
 
