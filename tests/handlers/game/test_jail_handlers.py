@@ -214,7 +214,10 @@ async def test_batch_bail_keeps_only_outstanding_buttons_even_on_an_old_keyboard
 @pytest.mark.asyncio
 async def test_bail_from_jail_view_refreshes_prisoners_and_keeps_the_shop_owner(jail):
     officer, challenger, payer = jail.players
-    data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    _, initial = jail_handlers.build_jail_view(
+        jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants, NOW.date(),
+    )
+    data = next(code for code in _callbacks(initial) if code.startswith("jail_put_"))
     await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
     text, markup = jail_handlers.build_jail_view(
         jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants, NOW.date(),
@@ -226,7 +229,7 @@ async def test_bail_from_jail_view_refreshes_prisoners_and_keeps_the_shop_owner(
 
     edited = query.edit_message_text.call_args
     assert "Камера пустая" in edited.args[0]
-    assert "Сегодня посадка уже была" in edited.args[0]
+    assert jail_handlers.JAIL_OFFICER_DONE in edited.args[0]
     callbacks = _callbacks(edited.kwargs["reply_markup"])
     assert bail not in callbacks
     assert f"shop_back_{officer.tg_id}" in callbacks

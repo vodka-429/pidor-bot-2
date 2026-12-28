@@ -491,15 +491,16 @@ async def test_old_credit_controls_cannot_spend_on_another_loan(shop, mocker, op
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["rate", "date", "replay"])
-async def test_issue_requires_current_quote(shop, mocker, change):
+async def test_issue_requires_current_quote(shop, change):
     from datetime import timedelta
     from bot.handlers.game.credit_service import repay_credit
 
+    if change == "rate":
+        credit_handlers.get_key_rate.return_value = 14.0
     offer = await _offer(shop)
     count = 0
     if change == "rate":
-        mocker.patch.object(credit_handlers, "get_key_rate", return_value=14.0)
-        mocker.patch("bot.handlers.game.credit_service.get_key_rate", return_value=14.0)
+        credit_handlers.get_key_rate.return_value = 21.0
     elif change == "date":
         credit_handlers.current_datetime.return_value += timedelta(days=1)
     else:
@@ -511,13 +512,15 @@ async def test_issue_requires_current_quote(shop, mocker, change):
     assert _wallet(shop) == before
     assert len(shop.session.exec(select(CoinCredit)).all()) == count
     assert refreshed.answer.await_args.kwargs["show_alert"]
+    assert "<b>55</b>" in refreshed.edit_message_text.await_args.args[0]
     new = refreshed.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
     assert new != offer
     await _press(credit_handlers.handle_shop_credit_take_callback, shop, new)
     assert _wallet(shop) == before + 50
     loan = shop.session.exec(select(CoinCredit).where(CoinCredit.status == "open")).one()
-    assert loan.interest == (4 if change == "rate" else 5)
+    assert loan.interest == 5
     assert loan.due_on == credit_handlers._today() + timedelta(days=7)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("handler,data", [
