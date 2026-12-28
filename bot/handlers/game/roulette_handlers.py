@@ -6,7 +6,7 @@ from html import escape as html_escape
 from typing import Callable, Dict, Optional
 
 from telegram import Update
-from telegram.error import BadRequest, RetryAfter
+from telegram.error import BadRequest, RetryAfter, TelegramError
 
 from bot.app.models import RouletteTable, TGUser
 from bot.handlers.game.commands import current_datetime, ensure_game
@@ -14,6 +14,7 @@ from bot.handlers.game.config import get_config
 from bot.handlers.game.result_keyboard_service import (
     build_result_keyboard,
     load_game_result,
+    publication_time,
     safe_edit_reply_markup,
 )
 from bot.handlers.game.roulette_service import (
@@ -50,6 +51,7 @@ from bot.handlers.game.text_static import (
     ROULETTE_ERROR_NOTHING_TO_WITHDRAW,
     ROULETTE_ERROR_NUMBER_LIMIT,
     ROULETTE_ERROR_PLAYER_LIMIT,
+    ROULETTE_ERROR_STALE_DRAW,
     ROULETTE_ERROR_TABLE_CLOSED,
     ROULETTE_ERROR_TABLE_LIMIT,
     ROULETTE_ERROR_WINDOW_CLOSED,
@@ -106,6 +108,7 @@ def _error_text(reason: str, constants) -> str:
         "nothing_to_withdraw": ROULETTE_ERROR_NOTHING_TO_WITHDRAW,
         "already_open": ROULETTE_ERROR_ALREADY_OPEN,
         "window_closed": ROULETTE_ERROR_WINDOW_CLOSED,
+        "stale_draw": ROULETTE_ERROR_STALE_DRAW,
         "table_limit": ROULETTE_ERROR_TABLE_LIMIT,
         "credit_overdue": CREDIT_BLOCK_OVERDUE,
         "jailed": JAIL_BLOCKED,
@@ -222,11 +225,36 @@ async def post_table_message(bot, chat_id: int, db_session, table: RouletteTable
         logger.warning("Could not pin roulette table message: %s", e)
 
 
+async def _refresh_result_after_open(context, config, table, query=None) -> None:
+    """Снять кнопку открытия и оставить доступные действия под последним итогом."""
+    try:
+        result = load_game_result(context.db_session, table.game_id, table.opened_year, table.opened_day)
+        if result is None or (query is None and not result.reroll_message_id):
+            return
+        if query is not None and result.reroll_message_id and query.message.message_id != result.reroll_message_id:
+            # Под исходным сообщением могла сохраниться кнопка того же розыгрыша.
+            # Остальные действия должны остаться только под итогом перевыборов.
+            await safe_edit_reply_markup(query.edit_message_reply_markup, None)
+            query = None
+        sent_at = publication_time(result, query.message.date if query is not None else None)
+        keyboard = build_result_keyboard(result, config, sent_at, current_datetime())
+        if query is not None:
+            await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
+        else:
+            await safe_edit_reply_markup(
+                context.bot.edit_message_reply_markup, keyboard,
+                chat_id=config.chat_id, message_id=result.reroll_message_id,
+            )
+    except Exception as e:
+        logger.error("Failed to refresh result keyboard after roulette open: %s", e)
+
+
 @ensure_game
 async def roulette_cmd(update: Update, context: ECallbackContext):
     """/roulette: открыть стол или переотправить открытый вниз."""
     chat_id = update.effective_chat.id
-    constants = get_config(chat_id).constants
+    config = get_config(chat_id)
+    constants = config.constants
     if not constants.roulette_enabled:
         await update.effective_chat.send_message(ROULETTE_ERROR_DISABLED)
         return
@@ -234,11 +262,16 @@ async def roulette_cmd(update: Update, context: ECallbackContext):
     db = context.db_session
     table = get_open_table(db, context.game.id)
     if table is None:
-        ok, reason, table = open_table(db, context.game.id, context.tg_user.id, current_datetime().date())
+        now = current_datetime()
+        ok, reason, table = open_table(db, context.game.id, context.tg_user.id, now.date(), now)
         if not ok:
+            logger.info("Roulette open refused: game=%s via=command reason=%s", context.game.id, reason)
             await update.effective_chat.send_message(_error_text(reason, constants))
             return
+    first_post = table.message_id is None
     await post_table_message(context.bot, chat_id, db, table, constants)
+    if first_post:
+        await _refresh_result_after_open(context, config, table)
 
 
 @ensure_game
@@ -249,7 +282,7 @@ async def handle_roulette_open_callback(update: Update, context: ECallbackContex
     if match is None:
         await query.answer()
         return
-    game_id = int(match.group(1))
+    game_id, year, day = map(int, match.groups())
     chat_id = update.effective_chat.id
     config = get_config(chat_id)
     constants = config.constants
@@ -258,24 +291,23 @@ async def handle_roulette_open_callback(update: Update, context: ECallbackContex
         await query.answer(ROULETTE_ERROR_GENERIC, show_alert=True)
         return
 
-    ok, reason, table = open_table(db, game_id, context.tg_user.id, current_datetime().date())
+    now = current_datetime()
+    ok, reason, table = open_table(
+        db, game_id, context.tg_user.id, now.date(), now, expected_draw=(year, day),
+    )
     if not ok:
+        logger.info("Roulette open refused: game=%s via=button draw=%s/%s reason=%s", game_id, year, day, reason)
         await query.answer(_error_text(reason, constants), show_alert=True)
+        if reason == "stale_draw":
+            await safe_edit_reply_markup(query.edit_message_reply_markup, None)
         return
-    await query.answer()
-    await post_table_message(context.bot, chat_id, db, table, constants)
-
-    # Кнопка казино больше не нужна: перерисовываем клавиатуру под результатом.
     try:
-        game_result = load_game_result(db, game_id, int(match.group(2)), int(match.group(3)))
-        keyboard = (
-            build_result_keyboard(game_result, config, query.message.date, current_datetime())
-            if game_result is not None else None
-        )
-    except Exception as e:
-        logger.error("Failed to build result keyboard after roulette open: %s", e)
-        return
-    await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
+        await query.answer()
+    except TelegramError as e:
+        # Стол уже создан. Ошибка подтверждения нажатия не должна скрыть его от чата.
+        logger.warning("Could not acknowledge roulette open for table %s: %s", table.id, e)
+    await post_table_message(context.bot, chat_id, db, table, constants)
+    await _refresh_result_after_open(context, config, table, query)
 
 
 def _format_my_bets(bets: Dict[str, int], constants) -> str:

@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from bot.app.models import (
-    DoubleChancePurchase, Game, GamePlayerEffect, GameResult, PidorCoinTransaction, TGUser,
+    DoubleChancePurchase, Game, GamePlayerEffect, GameResult, PidorCoinTransaction, RouletteTable, TGUser,
 )
 from bot.handlers.game import selection_service
 from bot.handlers.game.commands import pidor_cmd
@@ -100,6 +100,58 @@ async def test_first_draw_persists_schedule_and_repeat_shows_it(scheduled_game):
     assert len(env.session.exec(select(PidorCoinTransaction)).all()) == len(coins)
     with Session(env.engine) as restarted:
         assert as_utc(restarted.get(Game, env.game.id).next_draw_at) == expected.astimezone(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_roulette_survives_scheduled_opening_until_actual_draw(scheduled_game, mocker):
+    from bot.handlers.game import roulette_handlers, roulette_service
+    from bot.handlers.game.coin_service import add_coins
+    from bot.handlers.game.transfer_service import get_or_create_chat_bank
+
+    env = scheduled_game
+    env.config.constants.roulette_enabled = True
+    mocker.patch.object(roulette_handlers, "get_config", return_value=env.config)
+    mocker.patch.object(roulette_handlers, "current_datetime", env.clock)
+    mocker.patch.object(roulette_service, "get_config_by_game_id", return_value=env.config)
+    mocker.patch.object(roulette_service, "roll_number", return_value=11)
+    announce = mocker.patch.object(roulette_handlers, "announce_roulette_spin", new_callable=AsyncMock)
+    chat, bot, session = env.update.effective_chat, env.context.bot, env.session
+    chat.send_message.return_value = SimpleNamespace(message_id=401, date=env.clock.return_value)
+    await pidor_cmd(env.update, env.context)
+    first = session.exec(select(GameResult)).one()
+    first.created_at = as_utc(env.clock.return_value).replace(tzinfo=None)
+    session.commit()
+    first_key = first.year, first.day
+    button = chat.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.callback_data == roulette_handlers.open_callback_data(env.game.id, *first_key)
+
+    # Время старта уже наступило, но /pidor пока никто не запустил.
+    env.clock.return_value = as_utc(env.game.next_draw_at).astimezone(MOSCOW_TZ) + timedelta(hours=2)
+    bank = get_or_create_chat_bank(session, env.game.id)
+    bank.balance = 200
+    player = env.context.tg_user
+    add_coins(session, env.game.id, player.id, 20, first.year)
+    bot.send_message.return_value = SimpleNamespace(message_id=501)
+    await roulette_handlers.roulette_cmd(env.update, env.context)
+    table = session.exec(select(RouletteTable)).one()
+    assert (table.opened_year, table.opened_day) == first_key
+    ok, _, bet = roulette_service.place_bet(
+        session, env.game.id, player.id, table.id, "black", env.clock.return_value.date(),
+    )
+    assert ok
+    bot.send_message.return_value = SimpleNamespace(message_id=502)
+    await roulette_handlers.roulette_cmd(env.update, env.context)
+    assert session.exec(select(RouletteTable)).one().message_id == 502
+
+    chat.send_message.return_value = SimpleNamespace(message_id=402, date=env.clock.return_value)
+    await pidor_cmd(env.update, env.context)
+    announce.assert_awaited_once()
+    assert table.status == "spun" and table.total_paid == 2 * bet.amount
+    next_button = chat.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert next_button.callback_data == roulette_handlers.open_callback_data(
+        env.game.id, table.spin_year, table.spin_day,
+    )
+    assert next_button.callback_data != button.callback_data
 
 
 @pytest.mark.asyncio

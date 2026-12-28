@@ -4,7 +4,8 @@ import pytest
 from datetime import datetime
 from unittest.mock import MagicMock, call, AsyncMock
 
-from bot.handlers.game.commands import pidor_cmd, pidoreg_cmd, pidorstats_cmd
+from bot.app.models import GameResult
+from bot.handlers.game.commands import current_datetime, pidor_cmd, pidoreg_cmd, pidorstats_cmd
 from bot.handlers.game.config import GameConstants
 
 # Константы для тестов
@@ -541,6 +542,13 @@ async def test_give_coins_button_appears_after_pidor_selection(mock_update, mock
     assert call_args[0][4] == 29  # day
 
 
+def _live_result(mocker, game, winner):
+    result = GameResult(
+        game_id=game.id, year=2026, day=29, winner_id=winner.id, result_sent_at=current_datetime(),
+    )
+    mocker.patch("bot.handlers.game.result_keyboard_service.latest_draw", return_value=result)
+
+
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_give_coins_regular_player_gets_1_coin(mock_update, mock_context, mock_game, sample_players, mocker):
@@ -572,6 +580,8 @@ async def test_give_coins_regular_player_gets_1_coin(mock_update, mock_context, 
     query.data = f"givecoins_{mock_game.id}_2026_29_{winner.id}"
     query.answer = AsyncMock()
     mock_update.callback_query = query
+
+    _live_result(mocker, mock_game, winner)
 
     # Mock has_claimed_today - еще не получал
     mock_result = MagicMock()
@@ -636,6 +646,8 @@ async def test_give_coins_winner_gets_2_coins(mock_update, mock_context, mock_ga
     query.answer = AsyncMock()
     mock_update.callback_query = query
 
+    _live_result(mocker, mock_game, winner)
+
     # Mock has_claimed_today - еще не получал
     mock_result = MagicMock()
     mock_result.first.return_value = None
@@ -699,6 +711,8 @@ async def test_give_coins_cannot_claim_twice(mock_update, mock_context, mock_gam
     query.data = f"givecoins_{mock_game.id}_2026_29_{winner.id}"
     query.answer = AsyncMock()
     mock_update.callback_query = query
+
+    _live_result(mocker, mock_game, winner)
 
     # Mock has_claimed_today - уже получал
     mock_click = MagicMock()

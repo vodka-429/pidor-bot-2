@@ -915,8 +915,9 @@ ROULETTE_ERROR_INSUFFICIENT = "❌ Не хватает койнов на фиш�
 ROULETTE_ERROR_BANK_LIMIT = "❌ Казино не потянет такую выплату: резерв стола ограничен банком"
 ROULETTE_ERROR_BANK_LIMIT_WITHDRAW = "❌ Казино сейчас не может отпустить эту ставку — она страхует другие ставки на столе"
 ROULETTE_ERROR_NOTHING_TO_WITHDRAW = "У тебя нет ставок на этом столе"
-ROULETTE_ERROR_ALREADY_OPEN = "❌ Стол уже открыт"
-ROULETTE_ERROR_WINDOW_CLOSED = "❌ Казино открывается в течение часа после розыгрыша"
+ROULETTE_ERROR_ALREADY_OPEN = "🎡 Стол уже открыт. Команда /roulette покажет его внизу чата."
+ROULETTE_ERROR_WINDOW_CLOSED = "🎡 Стол можно будет открыть после следующего основного розыгрыша /pidor."
+ROULETTE_ERROR_STALE_DRAW = "🎡 Это прошлый розыгрыш. Используй /roulette для текущей игры."
 ROULETTE_ERROR_TABLE_LIMIT = "❌ На этот игровой день стол уже был"
 ROULETTE_ERROR_GENERIC = "❌ Не получилось"
 
@@ -1017,8 +1018,9 @@ CREDIT_SHOP_DEBT_BUTTON = "💳 Долг · {left} 🪙"
 
 JAIL_SHOP_NAME = "🚓 Участок"
 JAIL_SHOP_DESCRIPTION = (
-    "Кто участковый и кто сидит. Участковый - самый активный игрок недели, раз в день он может "
-    "посадить зачинщика дуэли или должника с просрочкой."
+    "Кто участковый и кто сидит. Участковый — самый активный игрок недели. "
+    "Между основными розыгрышами /pidor "
+    "он может один раз посадить зачинщика дуэли или должника с просрочкой."
 )
 JAIL_SCREEN_HEADER = "🚓 <b>Участок</b>"
 JAIL_OFFICER_LINE = "👮 Участковый: <b>{user}</b>"
@@ -1027,9 +1029,9 @@ JAIL_PRISONERS_HEADER = "Сидят:"
 JAIL_PRISONERS_EMPTY = "Камера пустая"
 JAIL_PRISONER_LINE = "• {user} - {reason}"
 JAIL_REASON_TEXT = {"duel": "за дуэль", "credit": "за долг", "admin": "по распоряжению админа"}
-JAIL_OFFICER_CAN = "Кого посадить (один раз в день):"
-JAIL_OFFICER_DONE = "Сегодня посадка уже была"
-JAIL_OFFICER_NOBODY = "Сажать пока не за что"
+JAIL_OFFICER_CAN = "До следующего основного /pidor можно посадить одного игрока. Кого выбираешь?"
+JAIL_OFFICER_DONE = "Посадка в этой игре уже была. Следующая доступна после нового основного /pidor."
+JAIL_OFFICER_NOBODY = "Право на посадку есть. Пока сажать не за что."
 JAIL_PUT_BUTTON = "🚓 {user} - {reason}"
 JAIL_BAIL_BUTTON = "💸 Залог за {user} - {price} 🪙"
 JAIL_ANNOUNCEMENT = (
@@ -1073,7 +1075,7 @@ JAIL_BLOCK_HEADER = "🚓 <b>Участок:</b>"
 JAIL_LINE_SERVED = "🔓 {user} отсидел(а) и выходит"
 JAIL_LINE_OFFICER_REMOVED = "👮 {user} больше не участковый"
 JAIL_LINE_OFFICER_NEW = (
-    "👮 Новый участковый - {user}. Раз в день может посадить: /pidorshop, «🚓 Участок»"
+    "👮 Новый участковый - {user}. До следующего основного /pidor может посадить одного игрока через /pidorshop, «🚓 Участок»."
 )
 
 JAIL_BLOCKED = "❌ Ты сидишь - это недоступно. Срок и залог: /pidorshop"
@@ -1085,7 +1087,8 @@ JAIL_ERROR_DISABLED = "❌ Участок в этом чате закрыт"
 JAIL_ERRORS = {
     "feature_disabled": JAIL_ERROR_DISABLED,
     "not_officer": "❌ Сажать может только действующий участковый",
-    "daily_limit": "❌ Сегодня посадка уже была",
+    "draw_limit": JAIL_OFFICER_DONE,
+    "stale_case": "Список устарел. Посадка не потрачена, выбери основание заново.",
     "already_jailed": "❌ Уже сидит",
     "no_reason": "❌ Сажать уже не за что",
     "released": "❌ Уже на свободе",

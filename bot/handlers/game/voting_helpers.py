@@ -3,6 +3,7 @@ import json
 import logging
 from typing import List, Tuple, Optional
 
+from sqlalchemy import null
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from bot.app.models import TGUser, GameResult
 from bot.utils import escape_markdown2
@@ -971,7 +972,9 @@ def create_game_results_for_winners(
                     game_id=game_id,
                     winner_id=winner_id,
                     year=year,
-                    day=day
+                    day=day,
+                    # Зачёт пропущенного дня не начинает новую игру в казино.
+                    created_at=null(),
                 )
                 db_session.add(game_result)
                 day_index += 1

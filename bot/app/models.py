@@ -82,8 +82,10 @@ class GameResult(SQLModel, table=True):
     reroll_initiator_id: Optional[int] = Field(default=None, foreign_key="tguser.id")
     original_winner_id: Optional[int] = Field(default=None, foreign_key="tguser.id")
     reroll_message_id: Optional[int] = Field(default=None)
-    # Время розыгрыша (UTC, naive); нужно для окна открытия казино. У старых записей NULL.
+    # Время основного розыгрыша в UTC. У старых записей и итогов года NULL.
     created_at: Optional[datetime] = Field(default_factory=datetime.utcnow, nullable=True)
+    # Первая публикация результата в Telegram (UTC). Перевыборы не продлевают срок кнопок.
+    result_sent_at: Optional[datetime] = Field(default=None)
 
     winner: TGUser = Relationship(
         back_populates="game_results",
@@ -604,6 +606,8 @@ class JailSentence(SQLModel, table=True):
     reason: str = Field(nullable=False)  # duel | credit | admin
     duel_id: Optional[int] = Field(default=None, foreign_key="coinduel.id")
     credit_id: Optional[int] = Field(default=None, foreign_key="coincredit.id")
+    # Основной розыгрыш, после которого участковый использовал попытку. NULL у админа и старых записей.
+    officer_draw_id: Optional[int] = Field(default=None, foreign_key="gameresult.id")
     jailed_on: date = Field(nullable=False)
     created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
     expires_at: datetime = Field(nullable=False)
@@ -615,12 +619,7 @@ class JailSentence(SQLModel, table=True):
     bail_amount: int = Field(default=0, nullable=False)
 
     __table_args__ = (
-        # Одна посадка участковым в день; админский арест сажает пачкой и в лимит не входит
-        Index(
-            'unique_jail_sentence_day', 'game_id', 'jailed_on', unique=True,
-            postgresql_where=text("reason != 'admin'"),
-            sqlite_where=text("reason != 'admin'"),
-        ),
+        Index('unique_jail_sentence_draw', 'officer_draw_id', unique=True),
         UniqueConstraint('duel_id', name='unique_jail_sentence_duel'),
         Index(
             'unique_active_jail_sentence', 'game_id', 'user_id', unique=True,

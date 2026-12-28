@@ -73,12 +73,18 @@ def jail(mocker):
             ))
             players.append(player)
         session.add(ChatBank(game_id=game.id, balance=0))
+        previous = NOW - timedelta(days=1)
+        session.add(GameResult(
+            game_id=game.id, winner_id=players[2].id, year=previous.year, day=previous.timetuple().tm_yday,
+            created_at=previous,
+        ))
         session.add(OfficerTerm(
             game_id=game.id, user_id=players[0].id, week_start=date(2026, 6, 15), score=1,
         ))
         session.add(CoinDuel(
             game_id=game.id, challenger_id=players[1].id, target_id=players[2].id,
-            created_year=2026, created_day=168, year=2026, day=168,
+            created_year=previous.year, created_day=previous.timetuple().tm_yday,
+            year=NOW.year, day=NOW.timetuple().tm_yday,
             challenger_stake=2, target_stake=2,
         ))
         session.commit()
@@ -104,7 +110,9 @@ async def _press(handler, jail, data, player, markup=None):
 
 
 def test_callback_formats():
-    assert re.match(r'^jail_put_\d+_(duel|credit)_\d+$', jail_handlers.jail_put_callback(1, "duel", 2))
+    for reason in ("duel", "credit"):
+        callback = jail_handlers.jail_put_callback(2**31 - 1, reason, 2**31 - 1, 9999, 365, 2**52 - 1)
+        assert len(callback.encode()) <= 64
     assert re.match(r'^jail_bail_\d+$', jail_handlers.jail_bail_callback(3))
     assert parse_shop_callback_data(jail_handlers.jail_callback(5)) == ("jail", 5)
 
@@ -150,7 +158,7 @@ async def test_officer_cannot_continue_from_old_target_keyboard(jail, mocker):
 @pytest.mark.asyncio
 async def test_officer_screen_has_jail_button_only_for_officer(jail):
     officer, challenger, other = jail.players
-    put = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    put = _arrest_buttons(jail)[0].callback_data
 
     query, _ = await _press(
         jail_handlers.handle_shop_jail_callback, jail, jail_handlers.jail_callback(officer.tg_id), officer,
@@ -167,7 +175,7 @@ async def test_officer_screen_has_jail_button_only_for_officer(jail):
 @pytest.mark.asyncio
 async def test_put_and_bail(jail):
     officer, challenger, other = jail.players
-    data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    data = _arrest_buttons(jail)[0].callback_data
 
     foreign, _ = await _press(jail_handlers.handle_jail_put_callback, jail, data, other)
     foreign.answer.assert_awaited_once_with(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
@@ -509,7 +517,7 @@ async def test_title_changes_are_blocked(jail, mocker, handler_name, data, draft
 async def test_telegram_failures_do_not_lose_announcement_and_tag(jail):
     officer, challenger, _ = jail.players
     query = MagicMock()
-    query.data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    query.data = _arrest_buttons(jail)[0].callback_data
     query.from_user.id = officer.tg_id
     query.edit_message_text = AsyncMock(side_effect=TelegramError("edit"))
     query.answer = AsyncMock(side_effect=TelegramError("answer"))
@@ -532,7 +540,7 @@ async def test_telegram_failures_do_not_lose_announcement_and_tag(jail):
 @pytest.mark.asyncio
 async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
     officer, challenger, other = jail.players
-    data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
+    data = _arrest_buttons(jail)[0].callback_data
     await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
     sentence = jail.session.exec(select(JailSentence)).one()
     jail.sync.reset_mock()
@@ -835,3 +843,83 @@ async def test_chat_admin_outside_the_list_is_rejected(jail, handler_name, data,
     query.answer.assert_awaited_once_with(JAIL_ERRORS["admin_not_listed"], show_alert=True)
     send.assert_not_awaited()
     assert jail.session.exec(select(JailSentence)).all() == []
+
+
+def _arrest_buttons(jail):
+    officer = jail.players[0]
+    _, keyboard = jail_handlers.build_jail_view(
+        jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants, NOW.date(),
+    )
+    return [b for row in keyboard.inline_keyboard for b in row if b.callback_data.startswith("jail_put_")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_case", ["current", "cancelled", "other_draw", "legacy"])
+async def test_officer_selects_a_specific_fight_in_the_current_draw(jail, old_case):
+    officer, player, opponent = jail.players
+    first = jail.session.exec(select(CoinDuel)).one()
+    tomorrow = NOW.date() + timedelta(days=1)
+    second = CoinDuel(
+        game_id=jail.game.id, challenger_id=player.id, target_id=officer.id,
+        created_year=NOW.year, created_day=NOW.timetuple().tm_yday, year=tomorrow.year,
+        day=tomorrow.timetuple().tm_yday, challenger_stake=2, target_stake=2,
+    )
+    jail.session.add(second)
+    jail.session.commit()
+    a, b = _arrest_buttons(jail)
+    assert a.callback_data != b.callback_data
+    assert opponent.username in a.text and f"{NOW:%d.%m}" in a.text
+    assert officer.username in b.text and f"{tomorrow:%d.%m}" in b.text
+    handler = jail_handlers.handle_jail_put_callback
+    data = b.callback_data
+    if old_case != "current":
+        if old_case == "cancelled":
+            first.status = "cancelled"
+            data = a.callback_data
+        elif old_case == "other_draw":
+            jail.session.add(GameResult(
+                game_id=jail.game.id, winner_id=player.id, year=NOW.year, day=NOW.timetuple().tm_yday,
+                created_at=NOW,
+            ))
+        else:
+            data = f"jail_put_{player.id}_duel_{officer.tg_id}"
+        jail.session.commit()
+        query, send = await _press(handler, jail, data, officer)
+        send.assert_not_awaited()
+        assert jail.session.exec(select(JailSentence)).all() == []
+        assert query.answer.await_args.kwargs["show_alert"]
+        assert data not in _callbacks(query.edit_message_text.await_args.kwargs["reply_markup"])
+        data = _arrest_buttons(jail)[-1].callback_data
+    await _press(handler, jail, data, officer)
+    sentence = jail.session.exec(select(JailSentence)).one()
+    assert sentence.duel_id == second.id
+    assert _arrest_buttons(jail) == []
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_overdue_loan_requires_a_new_arrest_button(jail):
+    from bot.app.models import CoinCredit
+
+    officer, _, player = jail.players
+    values = dict(
+        game_id=jail.game.id, user_id=player.id, rate_bp=1400, term_days=7, principal=10, interest=1,
+        opened_date=NOW.date() - timedelta(days=7), due_on=NOW.date(), overdue_since=NOW.date(),
+    )
+    loan = CoinCredit(**values)
+    jail.session.add(loan)
+    jail.session.commit()
+    data = next(b.callback_data for b in _arrest_buttons(jail) if "_credit_" in b.callback_data)
+    loan.status = "repaid"
+    jail.session.flush()
+    new = CoinCredit(**values)
+    jail.session.add(new)
+    jail.session.commit()
+    handler = jail_handlers.handle_jail_put_callback
+    query, send = await _press(handler, jail, data, officer)
+    send.assert_not_awaited()
+    assert jail.session.exec(select(JailSentence)).all() == []
+    refreshed = _callbacks(query.edit_message_text.await_args.kwargs["reply_markup"])
+    updated = next(code for code in refreshed if "_credit_" in code)
+    assert updated != data
+    await _press(handler, jail, updated, officer)
+    assert jail.session.exec(select(JailSentence)).one().credit_id == new.id

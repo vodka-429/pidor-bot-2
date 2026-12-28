@@ -219,7 +219,7 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_confirm_callback, pattern=r'^shop_credit_e_ok_(?:\d+_\d+_\d+_\d+_\d+_)?\d+$'))
 
     application.add_handler(CallbackQueryHandler(handle_shop_jail_callback, pattern=r'^shop_jail_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_jail_put_callback, pattern=r'^jail_put_\d+_(duel|credit)_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_jail_put_callback, pattern=r'^jail_put_\d+_(duel|credit)_(?:\d+_\d+_\d+_)?\d+$'))
     application.add_handler(CallbackQueryHandler(handle_jail_admin_callback, pattern=r'^jail_adm_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_jail_admin_toggle_callback, pattern=r'^jail_adm_t_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_jail_admin_page_callback, pattern=r'^jail_adm_p_\d+_\d+$'))

@@ -3,7 +3,12 @@
 import math
 import random
 from datetime import datetime, time, timedelta, timezone
+from typing import Optional
 from zoneinfo import ZoneInfo
+
+from sqlmodel import select
+
+from bot.app.models import Game, GameResult
 
 MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 
@@ -13,6 +18,29 @@ def as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def day_to_date(year: int, day: int) -> datetime:
+    """Преобразование номера дня в дату"""
+    return datetime(year, 1, 1, tzinfo=MOSCOW_TZ) + timedelta(days=day - 1)
+
+
+def lock_game(db_session, game_id: int) -> None:
+    """Сериализуем действие с розыгрышем и остальными изменениями этого чата."""
+    db_session.exec(select(Game.id).where(Game.id == game_id).with_for_update()).first()
+
+
+def latest_draw(db_session, game_id: int, *, previous: bool = False) -> Optional[GameResult]:
+    """Основные розыгрыши имеют время проведения, итоги года и старые записи — нет."""
+    stmt = (
+        select(GameResult)
+        .where(GameResult.game_id == game_id, GameResult.created_at.is_not(None))
+        .order_by(GameResult.year.desc(), GameResult.day.desc())
+        .limit(1)
+    )
+    if previous:
+        stmt = stmt.offset(1)
+    return db_session.exec(stmt).first()
 
 
 def choose_next_draw_at(now: datetime) -> datetime:

@@ -11,14 +11,13 @@ from bot.app.models import (
     ROULETTE_STATUS_CANCELLED,
     ROULETTE_STATUS_OPEN,
     ROULETTE_STATUS_SPUN,
-    Game,
     GamePlayer,
-    GameResult,
     RouletteBet,
     RouletteTable,
 )
 from bot.handlers.game.coin_service import add_coins, get_balance
 from bot.handlers.game.config import get_config_by_game_id
+from bot.handlers.game.draw_schedule_service import as_utc, latest_draw, lock_game
 from bot.handlers.game.shop_service import spend_coins
 from bot.handlers.game.transfer_service import get_or_create_chat_bank
 
@@ -115,10 +114,6 @@ def _is_active_player(db_session, game_id: int, user_id: int) -> bool:
     return link is not None and link.is_active
 
 
-def _lock_game(db_session, game_id: int) -> None:
-    db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
-
-
 # ---------------------------------------------------------------- чтение
 
 def get_open_table(db_session, game_id: int) -> Optional[RouletteTable]:
@@ -210,51 +205,55 @@ def set_chip(db_session, game_id: int, user_id: int, chip: int) -> Tuple[bool, s
 
 # ---------------------------------------------------------------- открытие
 
+def roulette_deadline(constants, draw_at: datetime) -> Optional[datetime]:
+    """При явном лимите команда и клавиатура используют один момент окончания."""
+    minutes = constants.roulette_open_window_minutes
+    return None if minutes is None else as_utc(draw_at) + timedelta(minutes=minutes)
+
+
 def can_open_table(
     db_session,
     game_id: int,
     today: date,
     constants,
     now_utc: Optional[datetime] = None,
+    *,
+    expected_draw: Optional[Tuple[int, int]] = None,
 ) -> Tuple[bool, str, Optional[Tuple[int, int]]]:
     """
     Можно ли открыть стол. Возвращает (ok, reason, (year, day) игрового дня стола).
-    Причины: already_open, window_closed, table_limit.
+    Команда и кнопка используют последний основной розыгрыш. Кнопка дополнительно
+    проверяет, что её результат ещё актуален.
+    Причины: already_open, window_closed, stale_draw, table_limit.
     """
     if get_open_table(db_session, game_id) is not None:
         return False, "already_open", None
 
-    now_utc = now_utc or datetime.utcnow()
-    target: Optional[Tuple[int, int]] = None
-    if constants.roulette_same_day:
-        played = db_session.exec(
-            select(GameResult).where(
-                GameResult.game_id == game_id,
-                GameResult.year == today.year,
-                GameResult.day == _day_of_year(today),
-            )
-        ).first()
-        if played is None:
-            target = (today.year, _day_of_year(today))
-    if target is None:
-        latest = db_session.exec(
-            select(GameResult)
-            .where(GameResult.game_id == game_id, GameResult.created_at.is_not(None))
-            .order_by(GameResult.year.desc(), GameResult.day.desc())
-        ).first()
-        window = timedelta(minutes=constants.roulette_open_window_minutes)
-        if latest is None or now_utc - latest.created_at > window:
+    latest = latest_draw(db_session, game_id)
+    if latest is None:
+        # До первого основного розыгрыша в тестовом чате доступна только команда.
+        if not constants.roulette_same_day or expected_draw is not None:
             return False, "window_closed", None
+        target = (today.year, _day_of_year(today))
+    else:
         target = (latest.year, latest.day)
+        if expected_draw is not None and expected_draw != target:
+            return False, "stale_draw", None
+        deadline = roulette_deadline(constants, latest.created_at)
+        if deadline is not None and as_utc(now_utc or datetime.utcnow()) >= deadline:
+            return False, "window_closed", None
 
-    opened = db_session.exec(
-        select(RouletteTable.id).where(
+    spins = db_session.exec(
+        select(RouletteTable.spin_year, RouletteTable.spin_day).where(
             RouletteTable.game_id == game_id,
             RouletteTable.opened_year == target[0],
             RouletteTable.opened_day == target[1],
         )
     ).all()
-    if len(opened) >= constants.roulette_tables_per_day:
+    # Стол, закрытый самим этим розыгрышем, был открыт до него. Это возможно
+    # при первом /pidor и у столов, открытых старой версией в тестовом чате.
+    used = sum((year, day) != target for year, day in spins)
+    if used >= constants.roulette_tables_per_day:
         return False, "table_limit", None
     return True, "success", target
 
@@ -265,10 +264,12 @@ def open_table(
     user_id: int,
     today: date,
     now_utc: Optional[datetime] = None,
+    *,
+    expected_draw: Optional[Tuple[int, int]] = None,
 ) -> Tuple[bool, str, Optional[RouletteTable]]:
     """
     Открыть стол. Причины ошибок: feature_disabled, not_registered, already_open,
-    window_closed, table_limit, credit_overdue, jailed.
+    window_closed, stale_draw, table_limit, credit_overdue, jailed.
     """
     constants = get_config_by_game_id(db_session, game_id).constants
     if not constants.roulette_enabled:
@@ -281,8 +282,10 @@ def open_table(
     if block is not None:
         return False, block, None
 
-    _lock_game(db_session, game_id)
-    ok, reason, target = can_open_table(db_session, game_id, today, constants, now_utc)
+    lock_game(db_session, game_id)
+    ok, reason, target = can_open_table(
+        db_session, game_id, today, constants, now_utc, expected_draw=expected_draw,
+    )
     if not ok:
         return False, reason, None
 
@@ -350,7 +353,7 @@ def place_bet(
     if block is not None:
         return False, block, None
 
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     table = db_session.get(RouletteTable, table_id)
     if table is None or table.game_id != game_id or table.status != ROULETTE_STATUS_OPEN:
         return False, "table_closed", None
@@ -410,7 +413,7 @@ def withdraw_bets(db_session, game_id: int, user_id: int, table_id: int) -> Tupl
     nothing_to_withdraw, bank_limit_withdraw (банку нечем пополнить резерв — снятие отклонено).
     Возвращает (ok, reason, возвращённая сумма).
     """
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     table = db_session.get(RouletteTable, table_id)
     if table is None or table.game_id != game_id:
         return False, "table_closed", 0
@@ -471,7 +474,7 @@ def spin_open_table(
     None — стола нет. Пустой стол закрывается как cancelled (SpinResult.empty=True,
     число не выпадает). Резерв и непроигранный остаток возвращаются в банк.
     """
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     table = get_open_table(db_session, game_id)
     if table is None:
         return None

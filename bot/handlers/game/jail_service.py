@@ -1,8 +1,8 @@
 """
 Участковый и тюрьма.
 
-Раз в неделю участковым становится самый активный игрок чата. Раз в день он может посадить
-зачинщика назначенной дуэли или должника с просрочкой. Зек до конца ближайшего розыгрыша
+Раз в неделю участковым становится самый активный игрок чата. Между основными розыгрышами
+он может посадить одного зачинщика дуэли или должника с просрочкой. Зек до конца ближайшего розыгрыша
 без магазина, казино и розыгрыша. За посаженного по дуэли другой игрок может внести залог.
 
 Админ чата может посадить до нескольких игроков разом (админский арест), не чаще раза за
@@ -28,7 +28,6 @@ from bot.app.models import (
     JAIL_REASON_DUEL,
     CoinCredit,
     CoinDuel,
-    Game,
     GamePlayer,
     GameResult,
     GiveCoinsClick,
@@ -41,7 +40,7 @@ from bot.app.models import (
 )
 from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.config import get_config_by_game_id
-from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc
+from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc, day_to_date, latest_draw, lock_game
 from bot.handlers.game.shop_service import spend_coins
 from bot.handlers.game.text_static import (
     JAIL_BLOCK_HEADER,
@@ -68,8 +67,9 @@ END_REMOVED = "removed"
 class Candidate:
     user_id: int
     reason: str
-    duel_id: Optional[int] = None
-    credit_id: Optional[int] = None
+    cause_id: int  # ID дуэли или кредита
+    opponent_id: Optional[int] = None
+    fight_date: Optional[date] = None
 
 
 @dataclass
@@ -81,10 +81,6 @@ class Rotation:
 
 def _constants(db_session, game_id: int):
     return get_config_by_game_id(db_session, game_id).constants
-
-
-def _lock_game(db_session, game_id: int) -> None:
-    db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
 
 
 def _link(db_session, game_id: int, user_id: int) -> Optional[GamePlayer]:
@@ -175,7 +171,7 @@ def finish_draw(
     """
     if not excluded_ids:
         return []
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     now_utc = now_utc or datetime.utcnow()
     sentences = db_session.exec(
         select(JailSentence).where(
@@ -232,7 +228,9 @@ def is_skipping_day(
 def get_jail_candidates(
     db_session, game_id: int, today: date, now_utc: Optional[datetime] = None
 ) -> List[Candidate]:
-    """Кого участковый может посадить сегодня: зачинщики дуэлей и должники с просрочкой."""
+    """Доступные основания для посадки за дуэль или просроченный долг."""
+    from bot.handlers.game.credit_service import get_debt_left
+
     c = _constants(db_session, game_id)
     if not c.jail_enabled:
         return []
@@ -257,7 +255,10 @@ def get_jail_candidates(
             continue
         if db_session.exec(select(JailSentence).where(JailSentence.duel_id == duel.id)).first():
             continue
-        candidates.append(Candidate(duel.challenger_id, JAIL_REASON_DUEL, duel_id=duel.id))
+        candidates.append(Candidate(
+            duel.challenger_id, JAIL_REASON_DUEL, duel.id,
+            opponent_id=duel.target_id, fight_date=day_to_date(duel.year, duel.day).date(),
+        ))
 
     credits = db_session.exec(
         select(CoinCredit).where(
@@ -269,7 +270,7 @@ def get_jail_candidates(
     ).all()
     cooldown_start = today - timedelta(days=c.jail_debtor_cooldown_days)
     for credit in credits:
-        if not _fits(credit.user_id):
+        if get_debt_left(credit) <= 0 or not _fits(credit.user_id):
             continue
         recent = db_session.exec(
             select(JailSentence).where(
@@ -280,19 +281,28 @@ def get_jail_candidates(
             )
         ).first()
         if recent is None:
-            candidates.append(Candidate(credit.user_id, JAIL_REASON_CREDIT, credit_id=credit.id))
+            candidates.append(Candidate(credit.user_id, JAIL_REASON_CREDIT, credit.id))
     return candidates
 
 
-def get_today_sentence(db_session, game_id: int, today: date) -> Optional[JailSentence]:
-    """Сегодняшняя посадка участковым (админский арест в суточный лимит не входит)."""
-    return db_session.exec(
-        select(JailSentence).where(
+def available_officer_draw(db_session, game_id: int) -> Optional[GameResult]:
+    """Последний основной розыгрыш, если его попытка посадки ещё свободна."""
+    draw = latest_draw(db_session, game_id)
+    if draw is None:
+        return None
+    # Старые записи и записи предыдущей версии при выкатке ещё не имеют ссылки.
+    # Момент посадки и момент розыгрыша хранятся в UTC. Выход не возвращает попытку.
+    used = db_session.exec(
+        select(JailSentence.id).where(
             JailSentence.game_id == game_id,
-            JailSentence.jailed_on == today,
             JailSentence.reason != JAIL_REASON_ADMIN,
-        )
+            or_(
+                JailSentence.officer_draw_id == draw.id,
+                (JailSentence.officer_draw_id.is_(None)) & (JailSentence.created_at >= draw.created_at),
+            ),
+        ).limit(1)
     ).first()
+    return draw if used is None else None
 
 
 def _release_expired(db_session, game_id: int, now_utc: datetime) -> None:
@@ -310,35 +320,40 @@ def jail_player(
     reason: str,
     today: date,
     now_utc: Optional[datetime] = None,
+    *,
+    expected_case: Optional[Tuple[int, ...]] = None,
 ) -> Tuple[bool, str, Optional[JailSentence]]:
     """
     Посадить игрока.
 
     Returns:
-        (success, code, sentence). Коды: feature_disabled, not_officer, daily_limit,
-        already_jailed, no_reason.
+        (success, code, sentence). Коды: feature_disabled, not_officer, draw_limit,
+        already_jailed, no_reason, stale_case.
     """
     c = _constants(db_session, game_id)
     if not c.jail_enabled:
         return False, "feature_disabled", None
     now_utc = now_utc or datetime.utcnow()
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     officer = get_officer(db_session, game_id, now_utc)
     if officer is None or officer.user_id != officer_id:
         return False, "not_officer", None
-    if get_today_sentence(db_session, game_id, today) is not None:
-        return False, "daily_limit", None
+    draw = available_officer_draw(db_session, game_id)
+    if draw is None:
+        return False, "draw_limit", None
     if get_active_sentence(db_session, game_id, target_id, now_utc) is not None:
         return False, "already_jailed", None
-    candidate = next(
-        (
-            item for item in get_jail_candidates(db_session, game_id, today, now_utc)
-            if item.user_id == target_id and item.reason == reason
-        ),
-        None,
-    )
-    if candidate is None:
+    matches = [
+        item for item in get_jail_candidates(db_session, game_id, today, now_utc)
+        if item.user_id == target_id and item.reason == reason
+    ]
+    if expected_case is not None:
+        matches = [item for item in matches if expected_case == (item.cause_id, draw.year, draw.day)]
+        if not matches:
+            return False, "stale_case", None
+    if len(matches) != 1:
         return False, "no_reason", None
+    candidate = matches[0]
 
     _release_expired(db_session, game_id, now_utc)
     sentence = JailSentence(
@@ -346,8 +361,9 @@ def jail_player(
         user_id=target_id,
         officer_id=officer_id,
         reason=candidate.reason,
-        duel_id=candidate.duel_id,
-        credit_id=candidate.credit_id,
+        officer_draw_id=draw.id,
+        duel_id=candidate.cause_id if reason == JAIL_REASON_DUEL else None,
+        credit_id=candidate.cause_id if reason == JAIL_REASON_CREDIT else None,
         jailed_on=today,
         created_at=now_utc,
         expires_at=now_utc + timedelta(hours=c.jail_max_hours),
@@ -417,7 +433,7 @@ def jail_by_admin(
     if not c.jail_enabled:
         return False, "feature_disabled", []
     now_utc = now_utc or datetime.utcnow()
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     if not _is_active_player(db_session, game_id, admin_id):
         return False, "not_registered", []
     if get_admin_arrest_next_date(db_session, game_id, today) is not None:
@@ -472,7 +488,7 @@ def pay_bail(
     if not c.jail_enabled:
         return False, "feature_disabled", None
     now_utc = now_utc or datetime.utcnow()
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     sentence = db_session.get(JailSentence, sentence_id)
     if sentence is None or sentence.game_id != game_id:
         return False, "released", None
@@ -643,7 +659,7 @@ def rotate_officer(
     """
     if not _constants(db_session, game_id).jail_enabled:
         return None
-    _lock_game(db_session, game_id)
+    lock_game(db_session, game_id)
     now_utc = now_utc or datetime.utcnow()
     week = today - timedelta(days=today.weekday())
     rotation = Rotation()
