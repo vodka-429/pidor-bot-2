@@ -19,6 +19,7 @@ ERROR_NOT_ENOUGH_PLAYERS = """Нужно как минимум два игрок
 ERROR_ZERO_PLAYERS = """Зарегистрированных в игру еще нет, а значит пидор ты - {username}!"""
 
 # Tie-breaker сообщения
+TIEBREAKER_SUMMARY = r"🏆 Победитель дополнительного розыгрыша — *{username}*\!"
 TIEBREAKER_ANNOUNCEMENT = """🎲 *TIE\\-BREAKER\\!*
 
 Обнаружено *{count}* лидеров года с одинаковым счётом\\!

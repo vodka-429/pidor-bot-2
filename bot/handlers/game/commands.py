@@ -3,6 +3,7 @@ import json
 import functools
 import logging
 import random
+from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional
 
@@ -20,7 +21,7 @@ from bot.handlers.game.text_static import STATS_PERSONAL, \
     STATS_ALL_TIME, STATS_LIST_ITEM, STATS_LIST_ITEM_INACTIVE, REGISTRATION_SUCCESS, \
     ERROR_ALREADY_REGISTERED, ERROR_ZERO_PLAYERS, ERROR_NOT_ENOUGH_PLAYERS, \
     CURRENT_DAY_GAME_RESULT, \
-    YEAR_RESULTS_MSG, YEAR_RESULTS_ANNOUNCEMENT, REGISTRATION_MANY_SUCCESS, \
+    YEAR_RESULTS_MSG, YEAR_RESULTS_ANNOUNCEMENT, TIEBREAKER_SUMMARY, REGISTRATION_MANY_SUCCESS, \
     ERROR_ALREADY_REGISTERED_MANY, VOTING_ENDED_RESPONSE, \
     FINAL_VOTING_CLOSE_ERROR_NOT_AUTHORIZED, COIN_INFO, \
     COINS_PERSONAL, COINS_CURRENT_YEAR, COINS_ALL_TIME, COINS_LIST_ITEM, COIN_EARNED, COIN_INFO_SELF_PIDOR, COIN_SWAP_MESSAGE, \
@@ -90,60 +91,58 @@ class GECallbackContext(ECallbackContext):
     game: Game
 
 
-async def run_tiebreaker(update: Update, context: GECallbackContext, leaders: List[TGUser], year: int):
-    """
-    Запустить tie-breaker розыгрыш между лидерами года.
+@dataclass(frozen=True)
+class YearTiebreaker:
+    leader_names: tuple[str, ...]
+    winner_name: str
 
-    Args:
-        update: Telegram Update объект
-        context: Расширенный контекст с игрой
-        leaders: Список лидеров года (TGUser объекты)
-        year: Год для которого проводится tie-breaker
-    """
+
+def settle_tiebreaker(context: GECallbackContext, year: int, config: ChatConfig) -> Optional[YearTiebreaker]:
+    """Разыграть ничью в транзакции 31 декабря, с учётом пропусков и победы за сегодня."""
+    session = context.db_session
+    session.flush()
+    weights = get_player_weights(session, context.game.id, year)
+    leaders = [player for player, _ in get_year_leaders(weights)]
+    if len(leaders) < 2:
+        return None
+
+    winner = random.choice(leaders)
+    # Дополнительная победа не открывает новый раунд казино.
+    context.game.results.append(GameResult(
+        game_id=context.game.id, year=year, day=get_days_in_year(year) + 1,
+        winner=winner, created_at=null(),
+    ))
+    add_coins(
+        session, context.game.id, winner.id, config.constants.coins_per_win, year,
+        "tiebreaker_win", auto_commit=False,
+    )
+    return YearTiebreaker(
+        leader_names=tuple(player.full_username() for player in leaders),
+        winner_name=winner.full_username(),
+    )
+
+
+async def _send_year_message(update: Update, message: str) -> bool:
+    """Ошибка одного анонса не должна отменять следующие сообщения с итогами."""
+    try:
+        await update.effective_chat.send_message(message, parse_mode="MarkdownV2")
+    except TelegramError:
+        logger.exception("Could not send year-end message in chat %s", update.effective_chat.id)
+        return False
+    return True
+
+
+async def _announce_tiebreaker(update: Update, result: YearTiebreaker, year: int, config: ChatConfig):
     from bot.handlers.game.text_static import TIEBREAKER_ANNOUNCEMENT, TIEBREAKER_RESULT
 
-    logger.info(f"Starting tie-breaker for year {year} with {len(leaders)} leaders")
-
-    # Получаем конфигурацию для чата
-    config = get_config(update.effective_chat.id)
-
-    # Сообщение о tie-breaker
-    leaders_names = ', '.join([escape_markdown2(leader.full_username()) for leader in leaders])
-    await update.effective_chat.send_message(
-        TIEBREAKER_ANNOUNCEMENT.format(count=len(leaders), leaders=leaders_names),
-        parse_mode="MarkdownV2"
+    announcement = TIEBREAKER_ANNOUNCEMENT.format(
+        count=len(result.leader_names), leaders=', '.join(escape_markdown2(name) for name in result.leader_names),
     )
-    await asyncio.sleep(config.constants.game_result_time_delay)
-
-    # Выбор победителя
-    winner = random.choice(leaders)
-    logger.info(f"Tie-breaker winner: {winner.full_username()}")
-
-    # Определяем специальный день для tie-breaker
-    tiebreaker_day = get_days_in_year(year) + 1
-
-    # У дополнительного результата года нет времени основного розыгрыша для казино.
-    context.game.results.append(
-        GameResult(game_id=context.game.id, year=year, day=tiebreaker_day, winner=winner, created_at=null())
-    )
-
-    # Начислить койны победителю tie-breaker'а (без коммита)
-    add_coins(context.db_session, context.game.id, winner.id, config.constants.coins_per_win, year, "tiebreaker_win", auto_commit=False)
-    logger.debug(f"Awarded {config.constants.coins_per_win} coins to tie-breaker winner {winner.id}")
-
-    logger.debug("Committing tie-breaker result and coin transaction to DB")
-    context.db_session.commit()
-    logger.info(f"Created tie-breaker GameResult for day {tiebreaker_day}")
-
-    # Объявление победителя года
-    await update.effective_chat.send_message(
-        TIEBREAKER_RESULT.format(
-            year=year,
-            username=escape_markdown2(winner.full_username())
-        ),
-        parse_mode="MarkdownV2"
-    )
-    logger.info(f"Tie-breaker completed for year {year}, winner: {winner.full_username()}")
+    if await _send_year_message(update, announcement):
+        await asyncio.sleep(config.constants.game_result_time_delay)
+    await _send_year_message(update, TIEBREAKER_RESULT.format(
+        year=year, username=escape_markdown2(result.winner_name),
+    ))
 
 
 async def send_result_with_reroll_button(
@@ -268,6 +267,16 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
     if game_result:
         result_text = CURRENT_DAY_GAME_RESULT.format(
             username=escape_markdown2(game_result.winner.full_username()))
+        if last_day:
+            # При повторе показываем сохранённый результат, даже если Telegram не принял анонс.
+            extra = context.db_session.exec(select(GameResult).where(
+                GameResult.game_id == context.game.id, GameResult.year == cur_year,
+                GameResult.day == get_days_in_year(cur_year) + 1,
+            )).one_or_none()
+            if extra is not None:
+                result_text += "\n\n" + TIEBREAKER_SUMMARY.format(
+                    username=escape_markdown2(extra.winner.full_username()),
+                )
         if scheduled and context.game.next_draw_at is not None:
             result_text += "\n\n" + escape_markdown2(format_next_draw(context.game.next_draw_at))
         if (current_dt.month, current_dt.day) == (12, 29) and game_result.reroll_message_id is None:
@@ -537,7 +546,8 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             context.game.next_draw_at = choose_next_draw_at(current_dt)
             context.db_session.add(context.game)
 
-        # Коммит всех изменений одним запросом (включая достижения и расписание)
+        # У основного и дополнительного розыгрышей один коммит до публикации результатов.
+        tiebreaker = settle_tiebreaker(context, cur_year, config) if last_day else None
         context.db_session.commit()
         logger.debug("Committed game result, coin transactions, and achievements")
         if scheduled:
@@ -559,7 +569,7 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
 
         if last_day:
             logger.debug("Sending year results announcement")
-            await update.effective_chat.send_message(YEAR_RESULTS_ANNOUNCEMENT.format(year=cur_year), parse_mode="MarkdownV2")
+            await _send_year_message(update, YEAR_RESULTS_ANNOUNCEMENT.format(year=cur_year))
 
         # Анонс именинников (если есть и фича включена)
         if selection_result.birthday_players:
@@ -729,26 +739,11 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                     notify_text = f"⚠️ {len(expired_tots)} тотализатора(-ов) ожидают завершения:\n" + "\n".join(lines)
                 await update.effective_chat.send_message(notify_text, parse_mode="HTML")
 
-        # Проверка на tie-breaker в последний день года
-        if last_day:
-            logger.debug("Checking for tie-breaker situation")
-            # Получаем веса всех игроков
-            player_weights = get_player_weights(context.db_session, context.game.id, cur_year)
-
-            # Получаем только лидеров
-            year_leaders = get_year_leaders(player_weights)
-
-            # Если лидеров больше одного - запускаем tie-breaker
-            if len(year_leaders) > 1:
-                logger.info(f"Multiple leaders detected ({len(year_leaders)}), starting tie-breaker")
-                # Извлекаем только объекты TGUser
-                leaders = [player for player, wins in year_leaders]
-                await run_tiebreaker(update, context, leaders, cur_year)
-            else:
-                logger.debug("Single leader detected, no tie-breaker needed")
+        if tiebreaker is not None:
+            await _announce_tiebreaker(update, tiebreaker, cur_year, config)
 
         if voting is not None:
-            await update.effective_chat.send_message(_final_standings(context, cur_year), parse_mode="MarkdownV2")
+            await _send_year_message(update, _final_standings(context, cur_year))
 
 
 async def pidorules_cmd(update: Update, _context: CallbackContext):

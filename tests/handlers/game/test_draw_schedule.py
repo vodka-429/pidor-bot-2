@@ -952,3 +952,130 @@ async def test_final_vote_rejects_non_candidate_or_voter_without_wins(year_end):
     await handle_vote_callback(env.update, env.context)
     assert 'хотя бы одна победа' in query.answer.await_args.args[0]
     assert json.loads(voting.votes_data) == {}
+
+
+@pytest.mark.parametrize('failed_text', ['/pidor2026', r'TIE\-BREAKER', 'ПОБЕДИТЕЛЬ 2026 ГОДА'])
+async def test_tiebreaker_survives_failed_announcement_and_restart(year_end, failed_text):
+    from telegram.error import BadRequest
+
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    env.clock.return_value += timedelta(days=2)
+    env.choose.return_value.winner = env.players[1]
+    today = env.clock.return_value.timetuple().tm_yday
+    env.chat.send_message.reset_mock()
+    delivered = []
+
+    def deliver(text, **kwargs):
+        if failed_text in text:
+            raise BadRequest('year-end announcement failed')
+        delivered.append(text)
+        return env.chat.send_message.return_value
+
+    env.chat.send_message.side_effect = deliver
+    await pidor_cmd(env.update, env.context)
+    assert any(failed_text in call.args[0] for call in env.chat.send_message.await_args_list)
+    assert any('Таблица за' in text for text in delivered)
+    if 'ПОБЕДИТЕЛЬ' not in failed_text:
+        assert any('ПОБЕДИТЕЛЬ 2026 ГОДА' in text for text in delivered)
+
+    env.chat.send_message.side_effect = None
+    game_id, user_id = env.game.id, env.context.tg_user.id
+    with Session(env.engine) as restarted:
+        vote = restarted.exec(select(FinalVoting)).one()
+        assert vote.ended_at is not None
+        main = restarted.exec(select(GameResult).where(GameResult.day == today)).one()
+        extra = restarted.exec(select(GameResult).where(GameResult.day == today + 1)).one()
+        assert extra.created_at is None
+        reward = restarted.exec(select(PidorCoinTransaction).where(
+            PidorCoinTransaction.reason == 'tiebreaker_win',
+        )).one()
+        assert (reward.game_id, reward.year, reward.user_id, reward.amount) == (
+            game_id, main.year, extra.winner_id, env.config.constants.coins_per_win,
+        )
+        transactions = restarted.exec(select(PidorCoinTransaction.id)).all()
+        context = SimpleNamespace(db_session=restarted, tg_user=restarted.get(TGUser, user_id), bot=env.context.bot)
+        for _ in range(2):
+            await pidor_cmd(env.update, context)
+            reply = env.update.message.reply_markdown_v2.await_args.args[0]
+            assert main.winner.username in reply.splitlines()[0]
+            assert f'Победитель дополнительного розыгрыша — *{extra.winner.username}*' in reply
+        assert restarted.exec(select(PidorCoinTransaction.id)).all() == transactions
+        assert restarted.exec(select(GameResult).where(GameResult.day == today + 1)).one() == extra
+    assert env.choose.call_count == 2  # 29 и 31 декабря
+
+
+async def test_tiebreaker_reward_error_rolls_back_vote_and_daily_draw(year_end, mocker):
+    from bot.handlers.game import commands
+
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    env.clock.return_value += timedelta(days=2)
+    env.choose.return_value.winner = env.players[1]
+    today = env.clock.return_value.timetuple().tm_yday
+    transactions = env.session.exec(select(PidorCoinTransaction.id)).all()
+    next_draw = env.game.next_draw_at
+    env.chat.send_message.reset_mock()
+    add_coins = commands.add_coins
+
+    def stop_reward(session, game_id, user_id, amount, year, reason, **kwargs):
+        if reason == 'tiebreaker_win':
+            raise IntegrityError('tiebreaker', {}, Exception())
+        return add_coins(session, game_id, user_id, amount, year, reason, **kwargs)
+
+    failure = mocker.patch.object(commands, 'add_coins', side_effect=stop_reward)
+    with pytest.raises(IntegrityError):
+        await pidor_cmd(env.update, env.context)
+    env.session.rollback()
+    assert env.session.exec(select(FinalVoting)).one().ended_at is None
+    assert not env.session.exec(select(GameResult).where(GameResult.day.in_([1, today, today + 1]))).all()
+    assert env.session.exec(select(PidorCoinTransaction.id)).all() == transactions
+    assert env.game.next_draw_at == next_draw
+    assert not any('Результаты финального голосования' in c.args[0] for c in env.chat.send_message.await_args_list)
+    mocker.stop(failure)
+    await pidor_cmd(env.update, env.context)
+    assert env.session.exec(select(GameResult).where(GameResult.day == today + 1)).one()
+    assert env.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == 'tiebreaker_win')).one()
+
+
+@pytest.mark.parametrize('year,scheduled', [(2026, True), (2028, False)])
+async def test_tiebreaker_is_durable_before_first_announcement_without_voting(year_end, year, scheduled):
+    from asyncio import CancelledError
+
+    env = year_end
+    env.config.constants.random_start_enabled = scheduled
+    env.clock.return_value = env.clock.return_value.replace(year=year, day=31)
+    day = env.clock.return_value.timetuple().tm_yday
+    env.session.add(GameResult(game_id=env.game.id, winner_id=env.players[1].id, year=year, day=day - 1))
+    env.session.commit()
+    # Процесс остановился на первом сообщении после коммита, до объявления ничьей.
+    env.chat.send_message.side_effect = CancelledError()
+    with pytest.raises(CancelledError):
+        await pidor_cmd(env.update, env.context)
+    assert f'/pidor{year}' in env.chat.send_message.await_args.args[0]
+    env.session.rollback()
+    with Session(env.engine) as restarted:
+        results = restarted.exec(select(GameResult).order_by(GameResult.day)).all()
+        assert [row.day for row in results] == [day - 1, day, day + 1]
+        assert results[-1].created_at is None
+        assert results[-2].created_at is not None
+        assert restarted.exec(select(PidorCoinTransaction.user_id).where(
+            PidorCoinTransaction.reason == 'tiebreaker_win',
+        )).one() == results[-1].winner_id
+        assert restarted.exec(select(FinalVoting)).all() == []
+
+
+async def test_no_tiebreaker_on_repeat_with_single_leader(year_end):
+    env = year_end
+    env.clock.return_value = env.clock.return_value.replace(day=31)
+    now = env.clock.return_value
+    day = now.timetuple().tm_yday
+    env.session.add(GameResult(game_id=env.game.id, winner_id=env.players[0].id, year=now.year, day=day - 1))
+    env.session.commit()
+    await pidor_cmd(env.update, env.context)
+    await pidor_cmd(env.update, env.context)
+    assert 'дополнительного розыгрыша' not in env.update.message.reply_markdown_v2.await_args.args[0]
+    assert not env.session.exec(select(GameResult).where(GameResult.day > day)).all()
+    assert not env.session.exec(select(PidorCoinTransaction).where(
+        PidorCoinTransaction.reason == 'tiebreaker_win',
+    )).all()

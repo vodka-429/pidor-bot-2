@@ -390,130 +390,38 @@ def test_get_year_leaders_integration_no_results(mock_db_session, mock_game):
     assert len(year_leaders) == 0
 
 
-# Tests for run_tiebreaker function
-
-
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_run_tiebreaker_two_leaders(mock_update, mock_context, mock_game, sample_players, mocker):
-    """Test tie-breaker between two leaders."""
-    from bot.handlers.game.commands import run_tiebreaker
-
-    # Setup: Two leaders
-    leaders = [sample_players[0], sample_players[1]]
-    year = 2024
+@pytest.mark.parametrize('year,extra_day', [(2023, 366), (2024, 367)])
+@pytest.mark.parametrize('count', [2, 3])
+def test_settle_tiebreaker_records_only_tied_leaders_in_draw_transaction(
+    mock_context, mock_game, sample_players, mocker, year, extra_day, count,
+):
+    from bot.app.models import GameResult, PidorCoinTransaction
+    from bot.handlers.game.commands import settle_tiebreaker
+    from bot.handlers.game.config import ChatConfig, GameConstants
 
     mock_context.game = mock_game
+    config = ChatConfig(chat_id=mock_game.chat_id, constants=GameConstants(coins_per_win=7))
+    leaders = sample_players[:count]
+    weights = [(p, 5 if p in leaders else 4) for p in sample_players]
+    mocker.patch('bot.handlers.game.commands.get_player_weights', return_value=weights)
+    choose = mocker.patch('bot.handlers.game.commands.random.choice', return_value=leaders[-1])
 
-    # Mock random.choice to return first leader
-    mock_random = mocker.patch('bot.handlers.game.commands.random.choice', return_value=leaders[0])
+    result = settle_tiebreaker(mock_context, year, config)
 
-    # Mock asyncio.sleep
-    mocker.patch('bot.handlers.game.commands.asyncio.sleep')
-
-    # Execute
-    await run_tiebreaker(mock_update, mock_context, leaders, year)
-
-    # Verify: random.choice was called with leaders
-    mock_random.assert_called_once_with(leaders)
-
-    # Verify: Two messages were sent (announcement + result)
-    assert mock_update.effective_chat.send_message.call_count == 2
-
-    # Verify: GameResult was created
-    assert mock_game.results.append.call_count == 1  # Only GameResult is appended to game.results
-
-    # Verify: DB session was committed once (only game result in tie-breaker, no coins)
-    assert mock_context.db_session.commit.call_count == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_run_tiebreaker_three_leaders(mock_update, mock_context, mock_game, sample_players, mocker):
-    """Test tie-breaker between three leaders."""
-    from bot.handlers.game.commands import run_tiebreaker
-
-    # Setup: Three leaders
-    leaders = sample_players  # All three players
-    year = 2024
-
-    mock_context.game = mock_game
-
-    # Mock random.choice to return second leader
-    mock_random = mocker.patch('bot.handlers.game.commands.random.choice', return_value=leaders[1])
-
-    # Mock asyncio.sleep
-    mocker.patch('bot.handlers.game.commands.asyncio.sleep')
-
-    # Execute
-    await run_tiebreaker(mock_update, mock_context, leaders, year)
-
-    # Verify: random.choice was called with all three leaders
-    mock_random.assert_called_once_with(leaders)
-
-    # Verify: Two messages were sent
-    assert mock_update.effective_chat.send_message.call_count == 2
-
-    # Verify: Winner is the second leader
-    call_args = mock_game.results.append.call_args[0][0]
-    assert call_args.winner == leaders[1]
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_run_tiebreaker_creates_game_result(mock_update, mock_context, mock_game, sample_players, mocker):
-    """Test that tie-breaker creates GameResult with correct day number."""
-    from bot.handlers.game.commands import run_tiebreaker
-    from bot.app.models import GameResult
-
-    # Setup
-    leaders = [sample_players[0], sample_players[1]]
-    year = 2023  # Not a leap year
-
-    mock_context.game = mock_game
-
-    # Mock random.choice
-    mocker.patch('bot.handlers.game.commands.random.choice', return_value=leaders[0])
-
-    # Mock asyncio.sleep
-    mocker.patch('bot.handlers.game.commands.asyncio.sleep')
-
-    # Execute
-    await run_tiebreaker(mock_update, mock_context, leaders, year)
-
-    # Verify: GameResult was created with day 366 (non-leap year)
-    call_args = mock_game.results.append.call_args[0][0]
-    assert isinstance(call_args, GameResult)
-    assert call_args.game_id == mock_game.id
-    assert call_args.year == year
-    assert call_args.day == 366  # Special day for non-leap year
-    assert call_args.winner == leaders[0]
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_run_tiebreaker_leap_year(mock_update, mock_context, mock_game, sample_players, mocker):
-    """Test that tie-breaker uses day 367 for leap year."""
-    from bot.handlers.game.commands import run_tiebreaker
-
-    # Setup
-    leaders = [sample_players[0], sample_players[1]]
-    year = 2024  # Leap year
-
-    mock_context.game = mock_game
-
-    # Mock random.choice
-    mocker.patch('bot.handlers.game.commands.random.choice', return_value=leaders[0])
-
-    # Mock asyncio.sleep
-    mocker.patch('bot.handlers.game.commands.asyncio.sleep')
-
-    # Execute
-    await run_tiebreaker(mock_update, mock_context, leaders, year)
-
-    # Verify: GameResult was created with day 367 (leap year)
-    call_args = mock_game.results.append.call_args[0][0]
-    assert call_args.day == 367  # Special day for leap year
+    choose.assert_called_once_with(leaders)
+    assert result.leader_names == tuple(player.full_username() for player in leaders)
+    assert result.winner_name == leaders[-1].full_username()
+    mock_game.results.append.assert_called_once()
+    record = mock_game.results.append.call_args.args[0]
+    assert isinstance(record, GameResult)
+    assert (record.game_id, record.year, record.day) == (mock_game.id, year, extra_day)
+    assert record.winner == leaders[-1]
+    reward = mock_context.db_session.add.call_args.args[0]
+    assert isinstance(reward, PidorCoinTransaction)
+    assert (reward.game_id, reward.year, reward.user_id) == (mock_game.id, year, leaders[-1].id)
+    assert (reward.amount, reward.reason) == (7, 'tiebreaker_win')
+    mock_context.db_session.commit.assert_not_called()
 
 
 # Tests for pidor_cmd with tie-breaker integration
@@ -547,11 +455,11 @@ async def test_pidor_cmd_last_day_triggers_tiebreaker(mock_update, mock_context,
     # Mock random.choice for winner selection and phrases
     mocker.patch('bot.handlers.game.commands.random.choice', side_effect=[
         sample_players[0],  # winner of main draw
+        sample_players[1],  # tie-breaker, before the first post-commit message
         "Stage 1",
         "Stage 2",
         "Stage 3",
         "Stage 4: {username}",
-        sample_players[1],  # winner of tie-breaker
     ])
 
     # Mock asyncio.sleep
@@ -582,6 +490,12 @@ async def test_pidor_cmd_last_day_triggers_tiebreaker(mock_update, mock_context,
     # Verify: 7 messages were sent (dramatic + year announcement + stage1-3 + tie-breaker announcement + tie-breaker result, stage4 sent via send_result_with_reroll_button)
     # Since there are no previous games, missed_days = current_day - 1 = 366 - 1 = 365
     assert mock_update.effective_chat.send_message.call_count == 7
+    calls = mock_update.effective_chat.send_message.await_args_list
+    assert r'TIE\-BREAKER' in calls[-2].args[0]
+    assert 'player1, player2' in calls[-2].args[0]
+    assert 'ПОБЕДИТЕЛЬ 2024 ГОДА' in calls[-1].args[0]
+    assert 'player2' in calls[-1].args[0]
+    mock_context.db_session.commit.assert_called_once()
 
     # Verify: Two GameResults were created (main draw + tie-breaker)
     assert mock_game.results.append.call_count == 2  # GameResults only, coins are added separately
