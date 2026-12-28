@@ -6,6 +6,7 @@ from telegram import Update, User, Chat, CallbackQuery
 from telegram.ext import CallbackContext
 
 from bot.handlers.game.commands import (
+    current_datetime,
     pidorshop_cmd,
     handle_shop_immunity_callback,
     handle_shop_immunity_target_callback,
@@ -122,12 +123,39 @@ async def test_handle_shop_immunity_callback_success(mock_update, mock_callback_
     game = SimpleGame()
     mock_db_session.query.return_value.filter_by.return_value.one_or_none.return_value = game
 
-    await handle_shop_immunity_callback(mock_update, context)
+    with patch('bot.handlers.game.commands.current_datetime', return_value=current_datetime().replace(month=12, day=29)):
+        await handle_shop_immunity_callback(mock_update, context)
 
     # Should show player selection, not alert
     mock_callback_query.edit_message_text.assert_called_once()
     call_args = mock_callback_query.edit_message_text.call_args
     assert "reply_markup" in call_args[1]
+
+
+@pytest.mark.asyncio
+async def test_immunity_button_stays_visible_but_warns_before_target_selection(
+    mock_update, mock_callback_query, mock_context, mock_db_session, mocker,
+):
+    now = current_datetime().replace(month=12, day=30)
+    mocker.patch('bot.handlers.game.commands.current_datetime', return_value=now)
+    mock_db_session.query.return_value.filter_by.return_value.one_or_none.return_value = mock_context.game
+    mock_db_session.exec.return_value.first.return_value = (100,)
+    mock_callback_query.from_user.id = mock_context.tg_user.tg_id
+
+    await pidorshop_cmd(mock_update, mock_context)
+    keyboard = mock_update.effective_chat.send_message.await_args.kwargs['reply_markup']
+    button = next(b for row in keyboard.inline_keyboard for b in row if b.callback_data.startswith('shop_immunity_'))
+    mock_callback_query.data = button.callback_data
+    await handle_shop_immunity_callback(mock_update, mock_context)
+
+    mock_callback_query.edit_message_text.assert_not_awaited()
+    mock_callback_query.answer.assert_awaited_once_with(
+        "🛡 Защита недоступна\n\n"
+        "31 декабря — последний розыгрыш года. В этот день защита не действует.\n\n"
+        "Завтра можно будет купить защиту на 1 января.\n\n"
+        "💰 Койны не списаны.",
+        show_alert=True,
+    )
 
 
 @pytest.mark.unit

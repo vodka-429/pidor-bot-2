@@ -10,6 +10,60 @@ from bot.handlers.game.config import ChatConfig, GameConstants
 
 @pytest.mark.asyncio
 @pytest.mark.integration
+@pytest.mark.parametrize("target_index", [0, 1])
+async def test_old_immunity_target_cannot_charge_for_december_31(
+    mock_update, mock_context, sample_players, mocker, target_index,
+):
+    from sqlmodel import Session, SQLModel, create_engine, select
+    from bot.app.models import ChatBank, Game
+    from bot.handlers.game import commands
+    from bot.handlers.game.coin_service import add_coins, get_balance
+
+    midnight = commands.current_datetime().replace(month=12, day=30, hour=0, minute=0, second=0, microsecond=0)
+    clock = mocker.patch.object(commands, 'current_datetime', return_value=midnight - timedelta(seconds=1))
+    mocker.patch('bot.handlers.game.shop_service.calculate_commission_amount', return_value=1)
+    engine = create_engine('sqlite://')
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as db:
+        mock_context.db_session = db
+        game = Game(chat_id=mock_update.effective_chat.id, players=sample_players)
+        db.add(game)
+        db.flush()
+        buyer, target = sample_players[0], sample_players[target_index]
+        mock_context.tg_user = buyer
+        add_coins(db, game.id, buyer.id, 100, midnight.year, 'seed')
+        query = mock_update.callback_query
+        query.from_user.id = buyer.tg_id
+        query.data = f'shop_immunity_{buyer.tg_id}'
+        query.answer = AsyncMock()
+        query.edit_message_text = AsyncMock()
+        await commands.handle_shop_immunity_callback(mock_update, mock_context)
+        keyboard = query.edit_message_text.await_args.kwargs['reply_markup']
+        query.data = next(
+            b.callback_data for row in keyboard.inline_keyboard for b in row
+            if b.callback_data == f'shop_immunity_target_{target.id}_{buyer.tg_id}'
+        )
+        query.edit_message_text.reset_mock()
+
+        clock.return_value = midnight
+        await commands.handle_shop_immunity_target_callback(mock_update, mock_context)
+
+        assert get_balance(db, game.id, buyer.id) == 100
+        assert not db.exec(select(ChatBank)).all()
+        assert not db.exec(select(GamePlayerEffect)).all()
+        assert 'Койны не списаны' in query.answer.await_args.args[0]
+        assert query.answer.await_args.kwargs['show_alert']
+        query.edit_message_text.assert_not_awaited()
+
+        clock.return_value = midnight + timedelta(days=1)
+        await commands.handle_shop_immunity_target_callback(mock_update, mock_context)
+        effect = db.exec(select(GamePlayerEffect).where(GamePlayerEffect.user_id == target.id)).one()
+        assert (effect.immunity_year, effect.immunity_day) == (midnight.year + 1, 1)
+        assert get_balance(db, game.id, buyer.id) == 100 - GameConstants().immunity_price
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
 async def test_immunity_blocks_selection(mock_update, mock_context, mock_game, sample_players, mocker):
     """Test that immunity blocks player selection and triggers reselection."""
     # Setup: game with 3 players, first player has active immunity

@@ -2,7 +2,7 @@
 import calendar
 import logging
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, timedelta
 from typing import List, Optional, Set, Tuple
 from unittest.mock import MagicMock
 
@@ -197,17 +197,11 @@ def reset_double_chance(
         db_session.add(purchase)
 
 
-def is_immunity_enabled(current_datetime: datetime) -> bool:
-    """
-    Проверить, включена ли защита (не последний день года).
+def is_immunity_enabled(current_datetime: date) -> bool:
+    """31 декабря защита не действует ни в розыгрыше, ни в перевыборах."""
+    return (current_datetime.month, current_datetime.day) != (12, 31)
 
-    В последний день года (31 декабря) защита не работает.
 
-    Args:
-        current_datetime: Текущая дата и время
-
-    Returns:
-        True если защита включена, False если последний день года
-    """
-    is_last_day = current_datetime.month == 12 and current_datetime.day >= 31
-    return not is_last_day
+def is_immunity_available_tomorrow(today: date) -> bool:
+    """Проверить дату действия защиты до выбора игрока и при самой покупке."""
+    return is_immunity_enabled(today + timedelta(days=1))
