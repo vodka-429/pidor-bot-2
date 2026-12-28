@@ -332,12 +332,12 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         # Проверяем, включена ли защита (не последний день года)
         immunity_enabled = is_immunity_enabled(current_dt)
 
-        # Зеки не участвуют в выборе. Порог игроков и своп считаются по полному списку.
+        # Срок заканчивается и у тех, кто участвует в розыгрыше 31 декабря.
         draw_players, jailed_ids = players, set()
         if config.constants.jail_enabled:
             from bot.handlers.game import jail_service
             draw_players, jailed_ids = jail_service.split_draw_players(
-                context.db_session, context.game.id, players,
+                context.db_session, context.game.id, players, now_utc=as_utc(current_dt).replace(tzinfo=None),
             )
 
         # Выбираем победителя с учётом всех эффектов

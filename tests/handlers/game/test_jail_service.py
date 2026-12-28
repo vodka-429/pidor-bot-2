@@ -234,6 +234,51 @@ def test_all_jailed_play(db):
     assert excluded == {p.id for p in db.players[:2]}
 
 
+@pytest.mark.parametrize("year", [2026, 2028])
+def test_december_31_in_moscow_keeps_all_players_and_releases_prisoners(db, year):
+    midnight = datetime(year, 12, 30, 21)  # 00:00 МСК 31 декабря
+    day = date(year, 12, 31).timetuple().tm_yday
+    prisoners = db.players[1:4]
+    sentences = [
+        _sentence(db, player, reason=reason, jailed_on=date(year, 12, 29))
+        for player, reason in zip(prisoners, ("duel", "credit", "admin"))
+    ]
+    before, _ = jail_service.split_draw_players(db.session, db.game.id, db.players, midnight - timedelta(seconds=1))
+    assert before == [db.players[0], db.players[4]]
+
+    pool, serving = jail_service.split_draw_players(db.session, db.game.id, db.players, midnight)
+    assert pool == db.players
+    assert serving == {p.id for p in prisoners}
+    assert all(s.released_at is None for s in sentences)
+    assert not jail_service.get_reroll_excluded_ids(db.session, db.game.id, year, day, midnight)
+
+    served = jail_service.finish_draw(db.session, db.game.id, serving, year, day, midnight)
+    db.session.commit()
+    assert set(served) == serving
+    for sentence in sentences:
+        assert (sentence.release_reason, sentence.released_at) == ("served", midnight)
+        assert (sentence.skipped_year, sentence.skipped_day) == (None, None)
+
+
+@pytest.mark.parametrize("year", [2026, 2028])
+def test_can_buy_double_chance_for_prisoner_on_december_31_but_not_from_jail(db, year):
+    today = date(year, 12, 30)
+    buyer, prisoner = db.players[1:3]
+    _draw(db, today, datetime(year, 12, 30, 8))
+    _sentence(db, prisoner, jailed_on=today)
+
+    assert buy_double_chance(db.session, db.game.id, prisoner.id, buyer.id, year, today)[1] == "jailed"
+    assert buy_immunity(db.session, db.game.id, buyer.id, prisoner.id, year, today)[1] == "year_end"
+    assert _wallet(db, prisoner) == _wallet(db, buyer) == 100
+    assert buy_double_chance(db.session, db.game.id, buyer.id, prisoner.id, year, today)[0]
+    purchase = db.session.exec(select(DoubleChancePurchase)).one()
+    assert (purchase.target_id, purchase.year, purchase.day) == (
+        prisoner.id, year, date(year, 12, 31).timetuple().tm_yday,
+    )
+    assert _wallet(db, buyer) == 100 - db.config.constants.double_chance_price
+    assert _wallet(db, prisoner) == 100
+
+
 @pytest.mark.parametrize("played, skipped", [(False, TODAY), (True, TODAY + timedelta(days=1))])
 def test_skipped_draw_depends_on_todays_result(db, played, skipped):
     prisoner = db.players[1]

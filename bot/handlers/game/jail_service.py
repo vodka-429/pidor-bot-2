@@ -2,8 +2,9 @@
 Участковый и тюрьма.
 
 Раз в неделю участковым становится самый активный игрок чата. Между основными розыгрышами
-он может посадить одного зачинщика дуэли или должника с просрочкой. Зек до конца ближайшего розыгрыша
-без магазина, казино и розыгрыша. За посаженного по дуэли другой игрок может внести залог.
+он может посадить одного зачинщика дуэли или должника с просрочкой. До конца ближайшего розыгрыша
+закрыты покупки и казино. 31 декабря арест не исключает игрока из розыгрыша.
+За арестованного по дуэли другой игрок может внести залог.
 
 Админ чата может посадить до нескольких игроков разом (админский арест), не чаще раза за
 jail_admin_cooldown_days; лимит участкового это не расходует.
@@ -41,7 +42,7 @@ from bot.app.models import (
 from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.config import get_config_by_game_id
 from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc, day_to_date, latest_draw, lock_game
-from bot.handlers.game.shop_service import spend_coins
+from bot.handlers.game.shop_service import get_days_in_year, spend_coins
 from bot.handlers.game.text_static import (
     JAIL_BLOCK_HEADER,
     JAIL_LINE_OFFICER_NEW,
@@ -141,50 +142,59 @@ def get_active_sentences(
     return [s for s in _open_sentences(db_session, game_id) if s.expires_at > now_utc]
 
 
+def _is_december_31(year: int, day: int) -> bool:
+    return day == get_days_in_year(year)
+
+
 def split_draw_players(
     db_session, game_id: int, players: List[TGUser], now_utc: Optional[datetime] = None
 ) -> Tuple[List[TGUser], Set[int]]:
     """
-    (кто участвует в выборе, чьи сроки закончатся этим розыгрышем).
-    Если сидят все - играют все.
+    Вернуть участников розыгрыша и идентификаторы тех, чей срок закончится.
+    Все активные игроки участвуют 31 декабря либо когда все сидят.
     """
+    now_utc = now_utc or datetime.utcnow()
     jailed = {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
-    excluded = {player.id for player in players if player.id in jailed}
-    free = [player for player in players if player.id not in excluded]
-    return (free or list(players)), excluded
+    jailed_ids = {player.id for player in players if player.id in jailed}
+    today = _msk_date(now_utc)
+    if _is_december_31(today.year, today.timetuple().tm_yday):
+        return list(players), jailed_ids
+    free = [player for player in players if player.id not in jailed_ids]
+    return (free or list(players)), jailed_ids
 
 
 def finish_draw(
     db_session,
     game_id: int,
-    excluded_ids: Set[int],
+    jailed_ids: Set[int],
     year: int,
     day: int,
     now_utc: Optional[datetime] = None,
 ) -> List[int]:
     """
-    Закрыть сроки тех, кто был исключён при выборе этого розыгрыша. Без коммита.
+    Закрыть сроки тех, кто сидел в начале розыгрыша. Без коммита.
     Посаженный позже (во время пауз розыгрыша) досиживает до следующего.
 
     Returns:
         user_id вышедших сейчас.
     """
-    if not excluded_ids:
+    if not jailed_ids:
         return []
     lock_game(db_session, game_id)
     now_utc = now_utc or datetime.utcnow()
     sentences = db_session.exec(
         select(JailSentence).where(
             JailSentence.game_id == game_id,
-            JailSentence.user_id.in_(list(excluded_ids)),
+            JailSentence.user_id.in_(list(jailed_ids)),
         ).order_by(JailSentence.id)
     ).all()
     latest = {sentence.user_id: sentence for sentence in sentences}
     served = []
     for sentence in latest.values():
         db_session.refresh(sentence)
-        sentence.skipped_year = year
-        sentence.skipped_day = day
+        if not _is_december_31(year, day):
+            sentence.skipped_year = year
+            sentence.skipped_day = day
         if sentence.released_at is None:
             _release(db_session, sentence, "served", now_utc)
             served.append(sentence.user_id)
@@ -196,7 +206,7 @@ def get_reroll_excluded_ids(
     db_session, game_id: int, year: int, day: int, now_utc: Optional[datetime] = None
 ) -> Set[int]:
     """Кого не выбирать при перевыборе: сидящих и пропустивших этот розыгрыш."""
-    if not _constants(db_session, game_id).jail_enabled:
+    if _is_december_31(year, day) or not _constants(db_session, game_id).jail_enabled:
         return set()
     skipped = db_session.exec(
         select(JailSentence.user_id).where(
@@ -208,20 +218,25 @@ def get_reroll_excluded_ids(
     return set(skipped) | {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
 
 
-def is_skipping_day(
-    db_session, game_id: int, user_id: int, year: int, day: int, today: date
-) -> bool:
-    """Пропускает ли зек розыгрыш year+day (ближайший после посадки)."""
-    if get_active_sentence(db_session, game_id, user_id) is None:
-        return False
+def next_draw_date(db_session, game_id: int, today: date) -> date:
+    """Ближайшая возможная дата розыгрыша по Москве."""
     played = db_session.exec(
-        select(GameResult).where(
+        select(GameResult.id).where(
             GameResult.game_id == game_id,
             GameResult.year == today.year,
             GameResult.day == today.timetuple().tm_yday,
         )
     ).first()
-    next_draw = today + timedelta(days=1) if played is not None else today
+    return today + timedelta(days=1) if played is not None else today
+
+
+def is_skipping_day(
+    db_session, game_id: int, user_id: int, year: int, day: int, today: date
+) -> bool:
+    """Пропускает ли игрок из-за ареста розыгрыш, на который покупают эффект."""
+    if _is_december_31(year, day) or get_active_sentence(db_session, game_id, user_id) is None:
+        return False
+    next_draw = next_draw_date(db_session, game_id, today)
     return (next_draw.year, next_draw.timetuple().tm_yday) == (year, day)
 
 

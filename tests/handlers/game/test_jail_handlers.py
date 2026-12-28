@@ -13,6 +13,7 @@ from bot.app.models import (
     ChatBank,
     CoinCredit,
     CoinDuel,
+    DoubleChancePurchase,
     Game,
     GamePlayer,
     GamePlayerEffect,
@@ -24,8 +25,9 @@ from bot.app.models import (
     TGUser,
     Totalizator,
 )
-from bot.handlers.game import commands, duel_handlers, economy_pilot_handlers, jail_handlers
+from bot.handlers.game import commands, duel_handlers, economy_pilot_handlers, jail_handlers, jail_service, shop_service
 from bot.handlers.game.config import ChatConfig, GameConstants
+from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc
 from bot.handlers.game.shop_helpers import format_shop_help_message, parse_shop_callback_data
 from bot.handlers.game.text_static import (
     JAIL_BLOCKED,
@@ -263,6 +265,59 @@ def test_prisoner_view_replaces_shop(jail):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("admin", [False, True])
+async def test_arrest_explains_year_end_draw_to_chat_and_prisoner(jail, mocker, admin):
+    officer, player, _ = jail.players
+    now = datetime(2026, 12, 30, 18, tzinfo=MOSCOW_TZ)
+    jail_handlers.current_datetime.return_value = now
+    mocker.patch.object(jail_service, "datetime").utcnow.return_value = as_utc(now).replace(tzinfo=None)
+    result = jail.session.exec(select(GameResult)).one()
+    result.day = now.timetuple().tm_yday
+    jail.session.exec(select(CoinDuel)).one().day = result.day + 1
+    jail.session.commit()
+
+    if admin:
+        await _open(jail, officer)
+        await _toggle(jail, officer, player)
+        _, send = await _confirm(jail, officer)
+    else:
+        data = _arrest_buttons(jail)[0].callback_data
+        _, send = await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
+    view, _ = jail_handlers.build_prisoner_view(
+        jail.session, jail.game.id, player.id, player.tg_id, jail.config.constants, balance=50, active_effects={},
+    )
+    for text in (send.await_args.args[0], view):
+        assert "31 декабря играют все" in text and "Двойные шансы действуют" in text
+        assert "покупки и казино закрыты" in text.lower()
+        assert "победителя выбирают среди них" not in text
+
+
+@pytest.mark.parametrize("day,played,normal_rule,year_end_rule", [
+    (17, True, True, False),
+    (29, True, True, True),
+    (31, False, False, True),
+    (31, True, True, False),
+])
+def test_prisoner_view_tracks_the_next_draw(jail, mocker, day, played, normal_rule, year_end_rule):
+    now = datetime(2026, 12, day, 9, tzinfo=MOSCOW_TZ)
+    utc = as_utc(now).replace(tzinfo=None)
+    jail_handlers.current_datetime.return_value = now
+    mocker.patch.object(jail_service, "datetime").utcnow.return_value = utc
+    player = _jail_second(jail)
+    sentence = jail.session.exec(select(JailSentence)).one()
+    sentence.jailed_on = now.date()
+    sentence.expires_at = utc + timedelta(hours=72)
+    if played:
+        jail.session.exec(select(GameResult)).one().day = now.timetuple().tm_yday
+    jail.session.commit()
+    view, _ = jail_handlers.build_prisoner_view(
+        jail.session, jail.game.id, player.id, player.tg_id, jail.config.constants, balance=50, active_effects={},
+    )
+    assert ("победителя выбирают среди них" in view) == normal_rule
+    assert ("31 декабря играют все" in view) == year_end_rule
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["credit", "admin"])
 async def test_prisoner_shop_shows_remaining_debt_even_if_new_loans_are_disabled(jail, mocker, reason):
     officer, player, _ = jail.players
@@ -312,7 +367,6 @@ def draw(mock_update, mock_context, mocker):
     mocker.patch("bot.handlers.game.commands.current_datetime", return_value=NOW)
     mocker.patch("bot.handlers.game.commands.get_missed_days_count", return_value=0)
     mocker.patch("bot.handlers.game.changelog_service.send_current_changelog", new_callable=AsyncMock)
-    mocker.patch("bot.handlers.game.game_effects_service.reset_double_chance")
     mocker.patch("bot.handlers.game.prediction_service.process_predictions", return_value=[])
     mocker.patch("bot.handlers.game.prediction_service.award_correct_predictions")
     mocker.patch("bot.handlers.game.roulette_service.spin_open_table", return_value=None)
@@ -382,6 +436,91 @@ async def test_draw_excludes_prisoner_and_releases_him(draw, mocker):
     assert [p.id for p in select_winner.call_args.args[2]] == [draw.players[0].id, draw.players[2].id]
     assert draw.session.exec(select(JailSentence)).one().release_reason == "served"
     assert "отсидел" in draw.send_result.call_args.args[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days_before", [1, 2])
+async def test_december_31_draw_honors_double_chance_and_finishes_sentence(draw, mocker, days_before):
+    draw.setup(4)
+    buyer, prisoner, other, inactive = draw.players
+    when = datetime(2026, 12, 31, 0, 1, tzinfo=MOSCOW_TZ)
+    utc = as_utc(when).replace(tzinfo=None)
+    previous = when - timedelta(days=days_before)
+    mocker.patch.object(commands, "current_datetime", return_value=when)
+    mocker.patch.object(jail_service, "datetime").utcnow.return_value = utc
+    mocker.patch.object(shop_service, "get_config_by_game_id", return_value=draw.config)
+    mocker.patch.object(shop_service, "calculate_commission_amount", return_value=1)
+    draw.config.constants.random_start_enabled = True
+    draw.game.next_draw_at = utc + timedelta(minutes=1)
+    draw.session.exec(select(GamePlayer).where(GamePlayer.user_id == inactive.id)).one().is_active = False
+    sentence = draw.session.exec(select(JailSentence)).one()
+    sentence.jailed_on = previous.date()
+    sentence.created_at = utc - timedelta(days=days_before)
+    sentence.expires_at = sentence.created_at + timedelta(hours=72)
+    draw.session.add(GameResult(
+        game_id=draw.game.id, winner_id=prisoner.id,
+        year=previous.year, day=previous.timetuple().tm_yday,
+    ))
+    draw.session.add(PidorCoinTransaction(
+        game_id=draw.game.id, user_id=buyer.id, amount=50, year=when.year, reason="seed",
+    ))
+    draw.session.commit()
+    assert shop_service.buy_double_chance(
+        draw.session, draw.game.id, buyer.id, prisoner.id, when.year, when.date() - timedelta(days=1),
+    )[0]
+    purchase = draw.session.exec(select(DoubleChancePurchase)).one()
+    choice = mocker.patch("bot.handlers.game.selection_service.random").choice
+    choice.return_value = prisoner
+
+    await draw.run()
+    choice.assert_not_called()
+    assert sentence.released_at is None and not purchase.is_used
+
+    draw.game.next_draw_at = utc
+    draw.session.commit()
+    await draw.run()
+    choice.assert_called_once()
+    assert sorted(p.id for p in choice.call_args.args[0]) == [buyer.id, prisoner.id, prisoner.id, other.id]
+    result = draw.session.exec(select(GameResult).where(GameResult.day == when.timetuple().tm_yday)).one()
+    assert result.winner_id == prisoner.id and purchase.is_used
+    reward = draw.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == "pidor_win")).one()
+    assert (reward.user_id, reward.amount) == (prisoner.id, draw.config.constants.coins_per_win)
+    assert sentence.release_reason == "served" and sentence.skipped_day is None
+    message = draw.send_result.await_args.args[2]
+    assert "двойной шанс" in message and "отсидел" in message
+
+
+@pytest.mark.asyncio
+async def test_arrest_after_last_draw_lasts_until_january_draw(draw, mocker):
+    draw.setup(3)
+    when = datetime(2026, 12, 31, 23, 59, tzinfo=MOSCOW_TZ)
+    utc = as_utc(when).replace(tzinfo=None)
+    clock = mocker.patch.object(commands, "current_datetime", return_value=when)
+    mocker.patch.object(jail_service, "datetime").utcnow.side_effect = (
+        lambda: as_utc(clock.return_value).replace(tzinfo=None)
+    )
+    sentence = draw.session.exec(select(JailSentence)).one()
+    sentence.jailed_on = when.date()
+    sentence.created_at = utc
+    sentence.expires_at = utc + timedelta(hours=72)
+    draw.session.add(GameResult(
+        game_id=draw.game.id, winner_id=draw.players[0].id, year=when.year,
+        day=when.timetuple().tm_yday, created_at=utc - timedelta(hours=1),
+    ))
+    draw.session.commit()
+    pick = mocker.patch(
+        "bot.handlers.game.selection_service.select_winner_with_effects",
+        return_value=_selection(draw.players[2]),
+    )
+    await draw.run()
+    pick.assert_not_called()
+    assert sentence.released_at is None
+
+    clock.return_value = when + timedelta(minutes=2)
+    await draw.run()
+    assert pick.call_args.args[2] == [draw.players[0], draw.players[2]]
+    assert (sentence.skipped_year, sentence.skipped_day) == (2027, 1)
+    assert sentence.release_reason == "served"
 
 
 @pytest.mark.asyncio
@@ -848,7 +987,8 @@ async def test_chat_admin_outside_the_list_is_rejected(jail, handler_name, data,
 def _arrest_buttons(jail):
     officer = jail.players[0]
     _, keyboard = jail_handlers.build_jail_view(
-        jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants, NOW.date(),
+        jail.session, jail.game.id, officer.id, officer.tg_id, jail.config.constants,
+        jail_handlers.current_datetime().date(),
     )
     return [b for row in keyboard.inline_keyboard for b in row if b.callback_data.startswith("jail_put_")]
 
