@@ -284,34 +284,26 @@ class FinalBallot:
     candidates: list[TGUser]
 
 
-def prepare_final_ballot(db_session, game: Game, now: datetime, constants: GameConstants) -> FinalBallot | str:
-    """Общие условия для кнопки и /pidorfinal. При отказе возвращает сообщение для команды."""
-    from bot.handlers.game import text_static as texts
+def prepare_final_ballot(db_session, game: Game, now: datetime, constants: GameConstants) -> Optional[FinalBallot]:
+    """Проверить условия показа и нажатия кнопки под результатом 29 декабря."""
+    if (now.month, now.day) != (12, 29):
+        return None
+    if db_session.query(FinalVoting).filter_by(game_id=game.id, year=now.year).one_or_none() is not None:
+        return None
 
     missed_days = get_all_missed_days(db_session, game.id, now.year, now.timetuple().tm_yday)
     if not missed_days:
-        return texts.FINAL_VOTING_NO_MISSED_DAYS
-
-    test_chat = is_test_chat(game.chat_id)
-    limit = constants.max_missed_days_for_final_voting
-    if not test_chat and len(missed_days) >= limit:
-        return texts.FINAL_VOTING_ERROR_TOO_MANY.format(count=len(missed_days), max_days=limit)
+        return None
+    if not is_test_chat(game.chat_id) and len(missed_days) >= constants.max_missed_days_for_final_voting:
+        return None
 
     count, max_votes = calculate_voting_params(len(missed_days), game.chat_id)
     weights = get_player_weights(db_session, game.id, now.year)
     leaders = get_year_leaders(weights)
-    if not test_chat and (now.month != 12 or now.day not in (29, 30)):
-        if not weights:
-            return texts.FINAL_VOTING_ERROR_DATE
-        return format_voting_rules_message(weights, count, max_votes, excluded_leaders=leaders)
-
-    if db_session.query(FinalVoting).filter_by(game_id=game.id, year=now.year).one_or_none() is not None:
-        return texts.FINAL_VOTING_ERROR_ALREADY_EXISTS
-
     excluded = {player.id for player, _ in leaders} | get_deactivated_player_ids(db_session, game.id)
     candidates = [player for player, _ in weights if player.id not in excluded]
     if not candidates:
-        return texts.FINAL_VOTING_NO_CANDIDATES
+        return None
     return FinalBallot(missed_days[:count], max_votes, weights, leaders, candidates)
 
 
@@ -368,39 +360,6 @@ def format_weights_message(player_weights: List[Tuple[TGUser, int]], missed_coun
         deadline=FINAL_VOTING_DEADLINE,
         winner_text=winner_text
     )
-
-
-def format_voting_rules_message(player_weights: List[Tuple[TGUser, int]], missed_count: int, max_votes: int = None, excluded_leaders: List[Tuple[TGUser, int]] = None) -> str:
-    """
-    Форматирует информационное сообщение с правилами голосования (без кнопок).
-
-    Args:
-        player_weights: Список кортежей (TGUser, количество побед)
-        missed_count: Количество пропущенных дней
-        max_votes: Максимальное количество выборов (опционально)
-        excluded_leaders: Список кортежей (TGUser, количество побед) исключенных лидеров (опционально)
-
-    Returns:
-        Отформатированное сообщение в формате Markdown V2
-    """
-    # Добавляем информацию о том, когда можно запустить голосование
-    date_info = "📅 *Запустить голосование можно 29 или 30 декабря командой /pidorfinal*"
-
-    base_message = f"{date_info}\n\n"
-
-    # Получаем базовое сообщение с весами игроков
-    base_message += format_weights_message(player_weights, missed_count, max_votes, excluded_leaders)
-
-    # Заменяем призыв к голосованию на информационное сообщение
-    rules_message = base_message.replace(
-        r"Голосуйте мудро\! Или тупо\, как обычно\. 🗳️",
-        r"Готовьтесь мудро голосовать\! Или тупо\, как обычно\. 🗳️"
-    )
-
-    # Добавляем информацию о датах
-    rules_message += f"\n\n{date_info}"
-
-    return rules_message
 
 
 def duplicate_candidates_for_test(candidates: List[TGUser], chat_id: int, target_count: int = 30) -> List[TGUser]:

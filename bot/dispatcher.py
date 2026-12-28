@@ -16,8 +16,8 @@ from bot.handlers.db.handlers import open_db_session, \
 from bot.handlers.game.commands import pidor_cmd, pidorules_cmd, pidoreg_cmd, \
     pidorbirthday_cmd, \
     pidorunreg_cmd, pidorremove_cmd, pidorstats_cmd, pidorall_cmd, pidorme_cmd, \
-    pidoryearresults_cmd, pidoregmany_cmd, pidormissed_cmd, pidorfinal_cmd, \
-    pidorfinalstatus_cmd, handle_final_voting_open_callback, handle_vote_callback, pidorfinalclose_cmd, \
+    pidoryearresults_cmd, pidoregmany_cmd, pidormissed_cmd, \
+    pidorfinalstatus_cmd, handle_final_voting_open_callback, handle_vote_callback, \
     pidorcoinsme_cmd, pidorcoinsstats_cmd, pidornews_cmd, pidorshop_cmd, \
     handle_shop_immunity_callback, handle_shop_immunity_target_callback, handle_shop_double_callback, \
     handle_shop_predict_callback, handle_shop_predict_select_callback, \
@@ -157,9 +157,7 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CommandHandler('pidorall', pidorall_cmd, filters=ne))
     application.add_handler(CommandHandler('pidorme', pidorme_cmd, filters=ne))
     application.add_handler(CommandHandler('pidormissed', pidormissed_cmd, filters=ne))
-    application.add_handler(CommandHandler('pidorfinal', pidorfinal_cmd, filters=ne))
     application.add_handler(CommandHandler('pidorfinalstatus', pidorfinalstatus_cmd, filters=ne))
-    application.add_handler(CommandHandler('pidorfinalclose', pidorfinalclose_cmd, filters=ne))
 
     # PidorCoin handlers
     application.add_handler(CommandHandler('pidorcoinsme', pidorcoinsme_cmd, filters=ne))

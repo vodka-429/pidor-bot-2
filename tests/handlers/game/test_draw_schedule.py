@@ -12,7 +12,7 @@ from bot.app.models import (
 )
 from bot.handlers.game import selection_service
 from bot.handlers.game.commands import (
-    handle_final_voting_open_callback, handle_vote_callback, pidor_cmd, pidorfinal_cmd, pidorfinalstatus_cmd,
+    handle_final_voting_open_callback, handle_vote_callback, pidor_cmd, pidorfinalstatus_cmd,
 )
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.draw_schedule_service import (
@@ -710,11 +710,19 @@ async def test_final_vote_stays_open_on_skipped_or_failed_draw(year_end, mocker)
     assert env.session.exec(select(GameResult).where(GameResult.day == 1)).one()
 
 
+async def _try_unavailable_ballot(env):
+    now = env.clock.return_value
+    data = f'finalopen_{env.game.id}_{now.year}_{now.timetuple().tm_yday}'
+    await _open_ballot(env, SimpleNamespace(callback_data=data))
+    assert env.update.callback_query.answer.await_args.kwargs['show_alert']
+    env.context.bot.send_message.assert_not_awaited()
+
+
 @pytest.mark.parametrize('missing', [0, 10])
-async def test_no_button_or_manual_vote_outside_missed_days_limit(year_end, missing):
+async def test_no_final_vote_outside_missed_days_limit(year_end, missing):
     env = year_end
     assert await _draw_december_29(env, missing=missing) is None
-    await pidorfinal_cmd(env.update, env.context)
+    await _try_unavailable_ballot(env)
     assert not env.session.exec(select(FinalVoting)).all()
 
 
@@ -737,17 +745,16 @@ async def test_final_vote_no_candidates_when_every_player_leads(year_end):
     env = year_end
     env.choose.return_value.winner = env.players[1]
     assert await _draw_december_29(env) is None
-    await pidorfinal_cmd(env.update, env.context)
-    assert 'Нет кандидатов' in env.chat.send_message.await_args.args[0]
+    await _try_unavailable_ballot(env)
     assert not env.session.exec(select(FinalVoting)).all()
 
 
-async def test_final_vote_manual_start_and_leap_year(year_end):
+async def test_final_vote_button_in_leap_year(year_end):
     env = year_end
     env.clock.return_value = env.clock.return_value.replace(year=2028)
     button = await _draw_december_29(env, missing=9)
     assert button.callback_data == f'finalopen_{env.game.id}_2028_364'
-    await pidorfinal_cmd(env.update, env.context)
+    await _open_ballot(env, button)
     env.context.bot.edit_message_reply_markup.assert_awaited_once_with(
         chat_id=env.game.chat_id, message_id=401, reply_markup=None,
     )
@@ -817,17 +824,18 @@ async def test_final_vote_immunity_announcement_failure_keeps_result_and_button(
     )).one().user_id == env.players[1].id
 
 
-async def test_final_vote_manual_open_before_draw_on_29(year_end):
+async def test_final_vote_requires_draw_even_in_test_chat(year_end, mocker):
     env = year_end
-    _seed_december(env)
-    await pidorfinal_cmd(env.update, env.context)
-    intro = env.context.bot.send_message.await_args.kwargs['text']
+    mocker.patch('bot.handlers.game.voting_helpers.is_test_chat', return_value=True)
     await pidorfinalstatus_cmd(env.update, env.context)
     status = env.chat.send_message.await_args.args[0]
-    await pidor_cmd(env.update, env.context)
-    assert env.session.exec(select(FinalVoting)).one().ended_at is None
-    for message in (intro, status):
-        assert '30 декабря' in message and '31' in message
+    assert '29 декабря' in status and 'кнопке' in status and '/pidorfinal' not in status
+    await _try_unavailable_ballot(env)
+    assert not env.session.exec(select(FinalVoting)).all()
+    button = await _draw_december_29(env, missing=15)
+    await _open_ballot(env, button)
+    vote = env.session.exec(select(FinalVoting)).one()
+    assert json.loads(vote.missed_days_list) == list(range(1, 11))
 
 
 async def test_final_vote_does_not_add_reroll_winner_to_ballot(year_end):
@@ -865,10 +873,7 @@ async def test_final_vote_does_not_add_reroll_winner_to_ballot(year_end):
     assert json.loads(vote.winners_data) == [{'winner_id': candidate.id, 'days_count': 4}]
 
 
-@pytest.mark.parametrize('manual', [True, False])
-async def test_final_vote_large_results_fit_telegram(year_end, manual, mocker):
-    from bot.handlers.game.commands import pidorfinalclose_cmd
-
+async def test_final_vote_large_results_fit_telegram(year_end):
     env = year_end
     now = env.clock.return_value
     candidates = [
@@ -893,13 +898,7 @@ async def test_final_vote_large_results_fit_telegram(year_end, manual, mocker):
     assert sum(map(len, opening[-1].kwargs['reply_markup'].inline_keyboard)) == 65
     env.clock.return_value += timedelta(days=1)
     env.chat.send_message.reset_mock()
-    if manual:
-        env.update.effective_user = SimpleNamespace(id=env.players[0].tg_id)
-        env.context.bot.get_chat_member.return_value = SimpleNamespace(status='administrator')
-        mocker.patch('bot.handlers.game.commands.get_allowed_final_voting_closers', return_value=[])
-        await pidorfinalclose_cmd(env.update, env.context)
-    else:
-        await pidor_cmd(env.update, env.context)
+    await pidor_cmd(env.update, env.context)
 
     messages = [call.args[0] for call in env.chat.send_message.await_args_list]
     assert all(0 < len(text.encode('utf-16-le')) // 2 <= 4096 for text in messages)

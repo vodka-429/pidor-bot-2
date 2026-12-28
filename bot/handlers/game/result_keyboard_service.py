@@ -22,7 +22,7 @@ from bot.handlers.game.roulette_service import can_open_table, roulette_deadline
 from bot.handlers.game.text_static import (
     FINAL_VOTING_OPEN_BUTTON, GIVE_COINS_BUTTON_TEXT, ROULETTE_OPEN_BUTTON, get_reroll_messages,
 )
-from bot.handlers.game.voting_helpers import FinalBallot, prepare_final_ballot
+from bot.handlers.game.voting_helpers import prepare_final_ballot
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +104,9 @@ def _final_voting_available(game_result: GameResult, constants: GameConstants, n
     if not is_final_voting_draw(game_result, now):
         return False
     session = object_session(game_result)
-    return session is not None and isinstance(
-        prepare_final_ballot(session, game_result.game, now.astimezone(MOSCOW_TZ), constants), FinalBallot,
-    )
+    return session is not None and prepare_final_ballot(
+        session, game_result.game, now.astimezone(MOSCOW_TZ), constants,
+    ) is not None
 
 
 FINAL_VOTING_SPEC = ResultButtonSpec(
