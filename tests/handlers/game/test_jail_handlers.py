@@ -533,13 +533,15 @@ async def test_telegram_failures_do_not_lose_announcement_and_tag(jail):
 async def test_telegram_failures_do_not_lose_bail_message_and_tag(jail):
     officer, challenger, other = jail.players
     data = jail_handlers.jail_put_callback(challenger.id, "duel", officer.tg_id)
-    _, announcement = await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
+    await _press(jail_handlers.handle_jail_put_callback, jail, data, officer)
     sentence = jail.session.exec(select(JailSentence)).one()
     jail.sync.reset_mock()
 
     query = MagicMock()
     query.data = jail_handlers.jail_bail_callback(sentence.id)
-    query.message.reply_markup = announcement.call_args.kwargs["reply_markup"]
+    query.message.reply_markup = SimpleNamespace(
+        inline_keyboard=[[SimpleNamespace(callback_data=query.data)]],
+    )
     query.edit_message_reply_markup = AsyncMock(side_effect=TelegramError("edit"))
     query.from_user.id = other.tg_id
     query.answer = AsyncMock(side_effect=TelegramError("answer"))
