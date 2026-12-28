@@ -29,7 +29,7 @@ from bot.handlers.game.membership_service import (
     get_active_players, get_deactivated_player_ids, reactivate_player, remove_inactive_players
 )
 from bot.handlers.game.voting_helpers import (
-    get_all_missed_days, get_player_weights, get_year_leaders, prepare_final_ballot,
+    get_all_missed_days, get_player_weights, get_year_leaders, prepare_final_ballot, split_voting_message,
 )
 from bot.handlers.game.config import ChatConfig, get_config, get_enabled_chats, is_test_chat
 from bot.handlers.game.draw_schedule_service import (
@@ -270,6 +270,19 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             username=escape_markdown2(game_result.winner.full_username()))
         if scheduled and context.game.next_draw_at is not None:
             result_text += "\n\n" + escape_markdown2(format_next_draw(context.game.next_draw_at))
+        if (current_dt.month, current_dt.day) == (12, 29) and game_result.reroll_message_id is None:
+            # Результат мог сохраниться до сбоя публикации. Восстанавливаем только голосование.
+            from bot.handlers.game.result_keyboard_service import FINAL_VOTING_SPEC, build_result_keyboard
+
+            keyboard = build_result_keyboard(
+                game_result, config, game_result.created_at, current_dt, specs=(FINAL_VOTING_SPEC,),
+            )
+            if keyboard:
+                message = await update.message.reply_markdown_v2(result_text, reply_markup=keyboard)
+                game_result.reroll_message_id = message.message_id
+                game_result.result_sent_at = game_result.result_sent_at or game_result.created_at
+                context.db_session.commit()
+                return
         await update.message.reply_markdown_v2(result_text)
     else:
         if (
@@ -537,8 +550,12 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 logger.exception("Could not announce final vote in game %s", context.game.id)
 
         if immunity_message:
-            await update.effective_chat.send_message(immunity_message, parse_mode="HTML")
-            await asyncio.sleep(config.constants.game_result_time_delay)
+            try:
+                await update.effective_chat.send_message(immunity_message, parse_mode="HTML")
+            except TelegramError:
+                logger.exception("Could not announce immunity in game %s", context.game.id)
+            else:
+                await asyncio.sleep(config.constants.game_result_time_delay)
 
         if last_day:
             logger.debug("Sending year results announcement")
@@ -1115,7 +1132,8 @@ async def _start_final_voting(
     ballot = prepare_final_ballot(session, context.game, now, config.constants)
     if isinstance(ballot, str):
         if result is None:
-            await update.effective_chat.send_message(ballot, parse_mode="MarkdownV2")
+            for part in split_voting_message(ballot):
+                await update.effective_chat.send_message(part, parse_mode="MarkdownV2")
         else:
             await update.callback_query.answer("Голосование уже запущено или недоступно.", show_alert=True)
             await _refresh_final_button(context, config, result, now)
@@ -1128,6 +1146,7 @@ async def _start_final_voting(
         started_at=as_utc(now).replace(tzinfo=None),
         missed_days_count=len(ballot.missed_days),
         missed_days_list=json.dumps(ballot.missed_days),
+        candidate_ids_data=json.dumps([player.id for player in ballot.candidates]),
         excluded_leaders_data=json.dumps([
             {"player_id": player.id, "wins": wins} for player, wins in ballot.leaders
         ]),
@@ -1138,13 +1157,14 @@ async def _start_final_voting(
         ballot.candidates, voting_id=voting.id, chat_id=config.chat_id,
         player_wins={player.id: wins for player, wins in ballot.weights},
     )
+    parts = split_voting_message(format_weights_message(
+        ballot.weights, len(ballot.missed_days), ballot.max_votes, excluded_leaders=ballot.leaders,
+    ))
     try:
+        for part in parts[:-1]:
+            await context.bot.send_message(chat_id=config.chat_id, text=part, parse_mode="MarkdownV2")
         message = await context.bot.send_message(
-            chat_id=config.chat_id,
-            text=format_weights_message(
-                ballot.weights, len(ballot.missed_days), ballot.max_votes, excluded_leaders=ballot.leaders,
-            ),
-            parse_mode="MarkdownV2", reply_markup=keyboard,
+            chat_id=config.chat_id, text=parts[-1], parse_mode="MarkdownV2", reply_markup=keyboard,
         )
     except TelegramError:
         session.rollback()
@@ -1161,7 +1181,7 @@ async def _start_final_voting(
 
 async def handle_vote_callback(update: Update, context: ECallbackContext):
     """Обработчик нажатий на кнопки голосования"""
-    from bot.handlers.game.voting_helpers import parse_vote_callback_data
+    from bot.handlers.game.voting_helpers import get_ballot_candidate_ids, parse_vote_callback_data
 
     query = update.callback_query
 
@@ -1197,6 +1217,22 @@ async def handle_vote_callback(update: Update, context: ECallbackContext):
     if final_voting.ended_at is not None:
         logger.info(f"Voting {voting_id} already ended")
         await query.answer(VOTING_ENDED_RESPONSE)
+        return
+
+    candidates = get_ballot_candidate_ids(final_voting)
+    if candidates is not None and candidate_id not in candidates:
+        await query.answer("Этого игрока нет в бюллетене.", show_alert=True)
+        return
+
+    win = context.db_session.exec(
+        select(GameResult.id).join(TGUser, GameResult.winner_id == TGUser.id).where(
+            GameResult.game_id == final_voting.game_id,
+            GameResult.year == final_voting.year,
+            TGUser.tg_id == query.from_user.id,
+        ).limit(1)
+    ).first()
+    if win is None:
+        await query.answer("Для голосования нужна хотя бы одна победа в этом году.", show_alert=True)
         return
 
     # Загружаем текущие голоса из votes_data
@@ -1460,7 +1496,8 @@ async def _announce_final_voting(update: Update, context: GECallbackContext, vot
             context.bot.edit_message_reply_markup, None,
             chat_id=update.effective_chat.id, message_id=voting.voting_message_id,
         )
-    await update.effective_chat.send_message(message, parse_mode="MarkdownV2")
+    for part in split_voting_message(message):
+        await update.effective_chat.send_message(part, parse_mode="MarkdownV2")
 
 
 def build_coins_table(

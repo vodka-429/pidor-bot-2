@@ -7,6 +7,7 @@ from typing import List, Tuple, Optional
 
 from sqlalchemy import null
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import MessageLimit
 from bot.app.models import FinalVoting, Game, GameResult, TGUser
 from bot.utils import escape_markdown2
 from bot.handlers.game.config import GameConstants, is_test_chat
@@ -19,6 +20,25 @@ logger = logging.getLogger(__name__)
 
 # Константа для идентификации callback голосования
 VOTE_CALLBACK_PREFIX = 'vote_'
+
+
+def split_voting_message(text: str) -> list[str]:
+    """В бюллетене и итогах каждая строка содержит законченную разметку MarkdownV2."""
+    messages = []
+    lines = []
+    length = 0
+    for line in text.splitlines():
+        # Учитываем экранирование и суррогатные пары в именах до разбора разметки.
+        size = len(line.encode("utf-16-le")) // 2
+        if lines and length + 1 + size > MessageLimit.MAX_TEXT_LENGTH:
+            messages.append("\n".join(lines).rstrip("\n"))
+            lines, length = [], 0
+        if line or lines:
+            length += size + (1 if lines else 0)
+            lines.append(line)
+    if lines:
+        messages.append("\n".join(lines))
+    return messages
 
 
 def get_all_missed_days(db_session, game_id: int, current_year: int, current_day: int) -> list[int]:
@@ -328,7 +348,7 @@ def format_weights_message(player_weights: List[Tuple[TGUser, int]], missed_coun
         excluded_leaders_info = '\n'.join(excluded_names)
 
     # Формируем полное сообщение
-    from bot.handlers.game.text_static import FINAL_VOTING_MESSAGE
+    from bot.handlers.game.text_static import FINAL_VOTING_DEADLINE, FINAL_VOTING_MESSAGE
 
     # Если max_votes не передан, рассчитываем его
     if max_votes is None:
@@ -345,6 +365,7 @@ def format_weights_message(player_weights: List[Tuple[TGUser, int]], missed_coun
         player_weights=weights_text,
         excluded_leaders_info=excluded_leaders_info,
         max_votes=max_votes,
+        deadline=FINAL_VOTING_DEADLINE,
         winner_text=winner_text
     )
 
@@ -504,40 +525,19 @@ def create_voting_keyboard(candidates: List[TGUser], voting_id: int, votes_per_r
     return InlineKeyboardMarkup(keyboard)
 
 
-def _select_random_winners(context, game_id: int, year: int, excluded_player_ids: List[int], max_winners: int, results: dict) -> List[int]:
-    """
-    Выбирает случайных победителей из всех игроков года, исключая указанных.
+def get_ballot_candidate_ids(voting: FinalVoting) -> Optional[set[int]]:
+    """У старых голосований нет снимка. Пустой бюллетень отличается от отсутствующего."""
+    data = voting.candidate_ids_data
+    return set(json.loads(data)) if isinstance(data, str) else None
 
-    Args:
-        context: Контекст приложения
-        game_id: ID игры
-        year: Год
-        excluded_player_ids: Список ID игроков для исключения
-        max_winners: Максимальное количество победителей
-        results: Словарь результатов для обновления
 
-    Returns:
-        Список ID победителей
-    """
+def _select_random_winners(eligible_ids: set[int], max_winners: int, results: dict) -> List[int]:
+    """При отсутствии голосов выбираем только среди оставшихся кандидатов бюллетеня."""
     import random
-    from sqlmodel import select
-    from bot.app.models import TGUser, GameResult
 
-    all_candidates = context.db_session.exec(
-        select(TGUser.id)
-        .join(GameResult, GameResult.winner_id == TGUser.id)
-        .filter(GameResult.game_id == game_id, GameResult.year == year)
-        .group_by(TGUser.id)
-    ).all()
-
-    eligible_candidates = [c for c in all_candidates if c not in excluded_player_ids]
-
-    if not eligible_candidates:
-        # Все кандидаты могли выйти из чата, пока шло голосование.
+    if not eligible_ids:
         return []
-
-    num_winners = min(max_winners, len(eligible_candidates))
-    winner_ids = random.sample(eligible_candidates, num_winners)
+    winner_ids = random.sample(sorted(eligible_ids), min(max_winners, len(eligible_ids)))
 
     # Добавляем результаты для случайных победителей, если их еще нет
     for winner_id in winner_ids:
@@ -560,14 +560,8 @@ def finalize_voting(
     """
     Подсчитывает результаты финального голосования.
 
-    Алгоритм:
-    1. Загружаем исходные голоса из БД
-    2. Получаем веса игроков (количество побед)
-    3. Определяем, кто проголосовал вручную
-    4. Добавляем автоголоса для не проголосовавших (если включено)
-    5. Подсчитываем результаты для каждого кандидата
-    6. Определяем победителей (исключая указанных игроков)
-    7. Сохраняем результаты в БД
+    Вес голоса равен числу побед к моменту подсчёта. Получить пропущенные дни
+    могут только участники исходного бюллетеня, которые не выбыли из игры.
 
     Args:
         final_voting: Объект финального голосования
@@ -582,10 +576,8 @@ def finalize_voting(
     from sqlalchemy import func
     from sqlmodel import select
 
-    # ШАГ 1: Загружаем исходные голоса (до автоголосования)
     original_votes = json.loads(final_voting.votes_data)
 
-    # ШАГ 2: Получаем веса игроков (количество побед в году) вместе с их Telegram ID
     stmt = select(TGUser.id, TGUser.tg_id, func.count(GameResult.winner_id).label('weight')) \
         .join(TGUser, GameResult.winner_id == TGUser.id) \
         .filter(GameResult.game_id == final_voting.game_id, GameResult.year == final_voting.year) \
@@ -593,118 +585,62 @@ def finalize_voting(
 
     player_weights_result = context.db_session.exec(stmt).all()
 
-    # Создаём словари: user_id -> вес и tg_id -> user_id
-    weights_dict = {}
-    tg_id_to_db_id = {}
-    for row in player_weights_result:
-        user_id = row[0]
-        tg_id = row[1]
-        weight = row[2]
-        weights_dict[user_id] = weight
-        tg_id_to_db_id[tg_id] = user_id
+    # Сохранённые голоса используют Telegram ID, а кандидаты и автоголоса — ID в базе.
+    # Переходим к одной системе до подсчёта, чтобы числовое совпадение ID не влияло на вес.
+    weights = {player_id: wins for player_id, _, wins in player_weights_result if wins > 0}
+    voter_ids = {str(tg_id): player_id for player_id, tg_id, _ in player_weights_result}
 
-    # ШАГ 3: Определяем, кто проголосовал вручную (с преобразованием Telegram ID в DB ID)
-    manual_voters = set()
-    for user_id_str, candidate_ids in original_votes.items():
-        if len(candidate_ids) > 0:
-            tg_id = int(user_id_str)  # Это Telegram ID
-            # Преобразуем Telegram ID во внутренний ID
-            if tg_id in tg_id_to_db_id:
-                db_id = tg_id_to_db_id[tg_id]
-                manual_voters.add(db_id)
+    candidates = get_ballot_candidate_ids(final_voting)
+    if candidates is None:
+        # Совместимость с бюллетенями, созданными до сохранения списка кандидатов.
+        candidates = set(weights)
+    eligible_ids = candidates - set(excluded_player_ids or ()) - (deactivated_player_ids or set())
 
-    # ШАГ 4: Создаем финальный словарь голосов (с автоголосами, если нужно)
-    final_votes = dict(original_votes)  # Копируем исходные голоса
+    manual_votes = {}
+    for tg_id, choices in original_votes.items():
+        voter_id = voter_ids.get(tg_id)
+        if voter_id not in weights:
+            continue
+        selected = [candidate for candidate in choices if candidate in candidates]
+        if selected:
+            manual_votes[voter_id] = selected
 
-    if excluded_player_ids is None:
-        excluded_player_ids = []
-    if deactivated_player_ids is None:
-        deactivated_player_ids = set()
-
-    if auto_vote_for_non_voters:
-        # Находим игроков, которые не проголосовали
-        all_player_ids = set(weights_dict.keys())
-        non_voters = all_player_ids - manual_voters
-        # Исключаем лидеров и деактивированных (они не получают автоголос за себя)
-        non_voters = non_voters - set(excluded_player_ids) - deactivated_player_ids
-
-        # Рассчитываем максимальное количество голосов
-        max_votes = calculate_max_votes(final_voting.missed_days_count)
-
-        # Добавляем автоголоса для не проголосовавших
-        for player_id in non_voters:
-            user_id_str = str(player_id)
-            # Не проголосовавший игрок отдает ВСЕ свои голоса только за себя
-            final_votes[user_id_str] = [player_id] * max_votes
-
-    # ШАГ 5: Подсчитываем результаты для каждого кандидата
-    results = {}
-
-    for user_id_str, candidate_ids in final_votes.items():
-        user_id = int(user_id_str)
-        if user_id in tg_id_to_db_id:
-            db_id = tg_id_to_db_id[user_id]
-            voter_weight = weights_dict.get(db_id, 1)
-            is_manual_vote = db_id in manual_voters
-        else:
-            voter_weight = weights_dict.get(user_id, 1)
-            is_manual_vote = user_id in manual_voters
-
-        # Вес одного голоса = вес голосующего / количество его выборов
-        votes_count = len(candidate_ids)
-        if votes_count > 0:
-            vote_weight = float(voter_weight) / votes_count
-        else:
-            continue  # Пропускаем пользователей без голосов
-
-        # Добавляем голоса каждому кандидату
-        for candidate_id in candidate_ids:
-            if candidate_id not in results:
-                results[candidate_id] = {
-                    'weighted': 0.0,
-                    'votes': 0,
-                    'auto_votes': 0,
-                    'unique_voters': set()
-                }
-
-            results[candidate_id]['weighted'] += vote_weight
-
-            # Голоса учитываем только для ручного голосования
-            if is_manual_vote:
-                results[candidate_id]['votes'] += 1
-            else:
-                results[candidate_id]['auto_votes'] += 1
-
-            results[candidate_id]['unique_voters'].add(user_id)
-
-    # ШАГ 6: Устанавливаем флаг auto_voted для каждого кандидата
-    # Кандидат помечается как "автоголосование", если он САМ не голосовал вручную
-    for candidate_id in results:
-        results[candidate_id]['auto_voted'] = candidate_id not in manual_voters
-        # Преобразуем set в количество
-        results[candidate_id]['unique_voters'] = len(results[candidate_id]['unique_voters'])
-
-    # ШАГ 7: Определяем победителей (исключая указанных игроков)
     max_winners = calculate_max_votes(final_voting.missed_days_count)
+    final_votes = manual_votes.copy()
+    if auto_vote_for_non_voters:
+        for player_id in eligible_ids - manual_votes.keys():
+            if player_id in weights:
+                final_votes[player_id] = [player_id] * max_winners
 
-    ineligible = set(excluded_player_ids) | deactivated_player_ids
-    eligible = [candidate for candidate in results if candidate not in ineligible]
-    if not eligible:
-        winner_ids = _select_random_winners(
-            context, final_voting.game_id, final_voting.year,
-            list(ineligible), max_winners, results
-        )
-    else:
+    results = {}
+    for voter_id, choices in final_votes.items():
+        vote_weight = weights[voter_id] / len(choices)
+        counter = 'votes' if voter_id in manual_votes else 'auto_votes'
+        for candidate_id in choices:
+            score = results.setdefault(candidate_id, {
+                'weighted': 0.0, 'votes': 0, 'auto_votes': 0, 'unique_voters': set(),
+            })
+            score['weighted'] += vote_weight
+            score[counter] += 1
+            score['unique_voters'].add(voter_id)
+
+    # Кандидат помечается как "автоголосование", если он САМ не голосовал вручную
+    for candidate_id, score in results.items():
+        score['auto_voted'] = candidate_id not in manual_votes
+        score['unique_voters'] = len(score['unique_voters'])
+
+    eligible = [candidate for candidate in results if candidate in eligible_ids]
+    if eligible:
         eligible.sort(key=lambda candidate: results[candidate]['weighted'], reverse=True)
         winner_ids = eligible[:max_winners]
+    else:
+        winner_ids = _select_random_winners(eligible_ids, max_winners, results)
 
-    # ШАГ 8: Загружаем объекты победителей
     winners = []
     for winner_id in winner_ids:
         winner = context.db_session.query(TGUser).filter_by(id=winner_id).one()
         winners.append((winner_id, winner))
 
-    # ШАГ 9: Обновляем FinalVoting
     # Конвертируем в UTC naive для хранения в БД
     final_voting.ended_at = as_utc(now or datetime.now(timezone.utc)).replace(tzinfo=None)
     final_voting.winner_id = winners[0][0] if winners else None
@@ -723,7 +659,6 @@ def finalize_voting(
         proportional_distribution = distribute_days_proportionally(winners_scores, final_voting.missed_days_count)
 
         # Преобразуем результат в формат winners_data
-        winners_data_list = []
         for winner_id, winner, days_count in proportional_distribution:
             winners_data_list.append({
                 'winner_id': winner_id,
