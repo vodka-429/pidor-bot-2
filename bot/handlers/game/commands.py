@@ -21,7 +21,7 @@ from bot.handlers.game.text_static import STATS_PERSONAL, \
     STATS_ALL_TIME, STATS_LIST_ITEM, STATS_LIST_ITEM_INACTIVE, REGISTRATION_SUCCESS, \
     ERROR_ALREADY_REGISTERED, ERROR_ZERO_PLAYERS, ERROR_NOT_ENOUGH_PLAYERS, \
     CURRENT_DAY_GAME_RESULT, \
-    YEAR_RESULTS_MSG, YEAR_RESULTS_ANNOUNCEMENT, TIEBREAKER_SUMMARY, REGISTRATION_MANY_SUCCESS, \
+    YEAR_RESULTS_ANNOUNCEMENT, TIEBREAKER_SUMMARY, REGISTRATION_MANY_SUCCESS, \
     ERROR_ALREADY_REGISTERED_MANY, VOTING_ENDED_RESPONSE, \
     COIN_INFO, \
     COINS_PERSONAL, COINS_CURRENT_YEAR, COINS_ALL_TIME, COINS_LIST_ITEM, COIN_EARNED, COIN_INFO_SELF_PIDOR, COIN_SWAP_MESSAGE, \
@@ -931,42 +931,74 @@ async def pidorremove_cmd(update: Update, context: GECallbackContext):
     )
 
 
-def build_player_table(player_list: list[tuple[TGUser, int]], inactive_ids: set = None) -> str:
+def build_player_table(
+    player_list: list[tuple[TGUser, int]], inactive_ids: Optional[set[int]] = None, *, shared_ranks: bool = False,
+) -> str:
     result = []
     inactive_ids = inactive_ids or set()
-    for number, (tg_user, amount) in enumerate(player_list, 1):
-        if tg_user.id in inactive_ids:
-            result.append(STATS_LIST_ITEM_INACTIVE.format(number=number,
-                                                          username=escape_markdown2(tg_user.full_username()),
-                                                          amount=format_number(amount)))
-        else:
-            result.append(STATS_LIST_ITEM.format(number=number,
-                                                 username=escape_markdown2(tg_user.full_username()),
-                                                 amount=format_number(amount)))
+    previous_amount = None
+    rank = 0
+    for position, (tg_user, amount) in enumerate(player_list, 1):
+        if not shared_ranks or amount != previous_amount:
+            rank = position
+        previous_amount = amount
+        template = STATS_LIST_ITEM_INACTIVE if tg_user.id in inactive_ids else STATS_LIST_ITEM
+        result.append(template.format(
+            number=rank, username=escape_markdown2(tg_user.full_username()), amount=format_number(amount),
+        ))
     return ''.join(result)
 
 
-@ensure_game
-async def pidoryearresults_cmd(update: Update, context: GECallbackContext):
-    result_year: int = int(update.effective_message.text.removeprefix('/pidor')[:4])
+def _year_results_heading(year: int, leaders: list[tuple[TGUser, int]], played_dec_31: bool) -> str:
+    from bot.handlers.game.text_static import (
+        YEAR_RESULTS_LEADER, YEAR_RESULTS_LEADERS, YEAR_RESULTS_MISSED,
+        YEAR_RESULTS_PENDING, YEAR_RESULTS_TIE, YEAR_RESULTS_WINNER,
+    )
 
-    stmt = select(TGUser, func.count(GameResult.winner_id).label('count')) \
-        .join(TGUser, GameResult.winner_id == TGUser.id) \
-        .filter(GameResult.game_id == context.game.id, GameResult.year == result_year) \
-        .group_by(TGUser) \
-        .order_by(text('count DESC')) \
-        .limit(50)
-    db_results = context.db_session.exec(stmt).all()
+    if len(leaders) == 1:
+        template = YEAR_RESULTS_WINNER if played_dec_31 else YEAR_RESULTS_LEADER
+        heading = template.format(year=year, username=escape_markdown2(leaders[0][0].full_username()))
+    else:
+        template = YEAR_RESULTS_TIE if played_dec_31 else YEAR_RESULTS_LEADERS
+        heading = template.format(year=year)
+        heading += ''.join(f"\n• {escape_markdown2(player.full_username())}" for player, _ in leaders)
+    if not played_dec_31:
+        hint = YEAR_RESULTS_MISSED if year < current_datetime().year else YEAR_RESULTS_PENDING
+        heading += f"\n\n{hint}"
+    return heading
 
-    if len(db_results) == 0:
-        await update.effective_chat.send_message(
-            ERROR_ZERO_PLAYERS.format(
-                username=update.message.from_user.name))
+
+async def pidoryearresults_cmd(update: Update, context: ECallbackContext):
+    """Показать годовую таблицу без запуска розыгрыша и начисления наград."""
+    from bot.handlers.game.text_static import YEAR_RESULTS_EMPTY, YEAR_RESULTS_MSG
+
+    year = int(update.effective_message.text.removeprefix('/pidor')[:4])
+    # Счёт и наличие розыгрыша 31-го читаем одним запросом, даже если /pidor идёт одновременно.
+    wins = func.count(GameResult.id)
+    last_draw = wins.filter(GameResult.day == get_days_in_year(year))
+    stmt = (
+        select(TGUser, wins, last_draw)
+        .select_from(GameResult)
+        .join(TGUser, GameResult.winner_id == TGUser.id)
+        .join(Game, GameResult.game_id == Game.id)
+        .where(Game.chat_id == update.effective_chat.id, GameResult.year == year)
+        .group_by(TGUser)
+        .order_by(wins.desc(), TGUser.id)
+    )
+    rows = context.db_session.exec(stmt).all()
+    if not rows:
+        await update.effective_chat.send_message(YEAR_RESULTS_EMPTY.format(year=year), parse_mode="MarkdownV2")
         return
 
-    player_table = build_player_table(db_results)
-    answer = YEAR_RESULTS_MSG.format(username=escape_markdown2(db_results[0][0].full_username()), year=result_year, player_list=player_table)
-    await update.effective_chat.send_message(answer, parse_mode="MarkdownV2")
+    # Первое место могут делить больше 50 игроков. Ограничиваем только саму таблицу.
+    standings = [(player, count) for player, count, _ in rows]
+    played_dec_31 = any(last for _, _, last in rows)
+    heading = _year_results_heading(year, get_year_leaders(standings), played_dec_31)
+    message = YEAR_RESULTS_MSG.format(
+        heading=heading, year=year, player_list=build_player_table(standings[:50], shared_ranks=True),
+    )
+    for part in split_voting_message(message):
+        await update.effective_chat.send_message(part, parse_mode="MarkdownV2")
 
 
 @ensure_game
