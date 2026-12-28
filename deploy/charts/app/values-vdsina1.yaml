@@ -8,7 +8,7 @@ databaseSecret:
   key: uri
 image:
   repository: ghcr.io/vodka-429/pidor-bot-2
-  version: sha-ee5ee825e65ef93edaa21351fffec8570c340374
+  version: sha-9300d145d873d19ff05c8566327e4c5b390b56c5
 imagePullSecrets:
   - name: ghcr-pull
 resources:
