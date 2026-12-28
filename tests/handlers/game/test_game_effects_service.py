@@ -53,7 +53,7 @@ def test_filter_protected_players_separates_correctly(mock_db_session):
     )
 
     # Mock get_or_create_player_effects
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == player1.id:
             return effect1
         elif user_id == player2.id:
@@ -95,7 +95,7 @@ def test_filter_protected_players_all_protected(mock_db_session):
     players = [player1, player2]
 
     # Mock all players protected today
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,
@@ -261,7 +261,7 @@ def test_check_winner_immunity_active(mock_db_session):
     )
 
     # Mock get_or_create_player_effects
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return effect
 
     # Patch the function
@@ -278,6 +278,16 @@ def test_check_winner_immunity_active(mock_db_session):
         assert result == winner.id
     finally:
         ges.get_or_create_player_effects = original_get_effects
+
+
+@pytest.mark.unit
+def test_check_winner_immunity_creates_effects_without_committing(mock_db_session, mock_tg_user):
+    from bot.handlers.game.commands import current_datetime
+
+    mock_db_session.exec.return_value.first.return_value = None
+    assert check_winner_immunity(mock_db_session, 1, mock_tg_user, current_datetime().date()) is None
+    mock_db_session.flush.assert_called_once()
+    mock_db_session.commit.assert_not_called()
 
 
 @pytest.mark.unit

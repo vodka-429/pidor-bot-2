@@ -45,7 +45,9 @@ def calculate_next_day(current_date: date, year: int) -> tuple[int, int]:
         return year, next_day
 
 
-def get_or_create_player_effects(db_session, game_id: int, user_id: int) -> GamePlayerEffect:
+def get_or_create_player_effects(
+    db_session, game_id: int, user_id: int, *, auto_commit: bool = True,
+) -> GamePlayerEffect:
     """
     Получить или создать запись эффектов игрока в конкретной игре.
 
@@ -53,6 +55,7 @@ def get_or_create_player_effects(db_session, game_id: int, user_id: int) -> Game
         db_session: Сессия базы данных
         game_id: ID игры (чата)
         user_id: ID пользователя
+        auto_commit: При False новую запись сохраняет вызывающий код вместе с результатом розыгрыша.
 
     Returns:
         Запись GamePlayerEffect для игрока в игре
@@ -71,8 +74,11 @@ def get_or_create_player_effects(db_session, game_id: int, user_id: int) -> Game
             next_win_multiplier=1
         )
         db_session.add(effect)
-        db_session.commit()
-        db_session.refresh(effect)
+        if auto_commit:
+            db_session.commit()
+            db_session.refresh(effect)
+        else:
+            db_session.flush()
         logger.info(f"Created new player effects for user {user_id} in game {game_id}")
 
     return effect

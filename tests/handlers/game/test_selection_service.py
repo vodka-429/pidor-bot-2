@@ -20,7 +20,7 @@ def test_select_winner_with_effects_normal_selection(mock_db_session, sample_pla
     players = sample_players[:3]
 
     # Mock no effects
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,
@@ -64,7 +64,7 @@ def test_select_winner_with_effects_with_immunity_reselection(mock_db_session, s
     players = sample_players[:3]
 
     # Mock effects: player[0] has immunity, others don't
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == players[0].id:
             return GamePlayerEffect(
                 game_id=game_id,
@@ -117,7 +117,7 @@ def test_select_winner_with_effects_with_double_chance(mock_db_session, sample_p
     players = sample_players[:3]
 
     # Mock no immunity
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,
@@ -170,7 +170,7 @@ def test_select_winner_with_effects_all_protected(mock_db_session, sample_player
     players = sample_players[:3]
 
     # Mock all players protected
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,
@@ -213,7 +213,7 @@ def test_select_winner_with_effects_immunity_and_double_chance(mock_db_session, 
     players = sample_players[:3]
 
     # Mock effects: player[0] has immunity, others don't
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == players[0].id:
             return GamePlayerEffect(
                 game_id=game_id,
@@ -288,7 +288,7 @@ def test_select_winner_with_effects_immunity_disabled(mock_db_session, sample_pl
     players = sample_players[:3]
 
     # Mock player[0] has immunity (but it should be ignored)
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == players[0].id:
             return GamePlayerEffect(
                 game_id=game_id,
@@ -339,7 +339,7 @@ def test_build_selection_context_normal(mock_db_session, sample_players):
     players = sample_players[:3]
 
     # Mock no effects
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,
@@ -383,7 +383,7 @@ def test_build_selection_context_with_protection(mock_db_session, sample_players
     players = sample_players[:3]
 
     # Mock player[0] protected
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == players[0].id:
             return GamePlayerEffect(
                 game_id=game_id,
@@ -435,7 +435,7 @@ def test_build_selection_context_with_double_chance(mock_db_session, sample_play
     players = sample_players[:3]
 
     # Mock no immunity
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,
@@ -490,7 +490,7 @@ def test_build_selection_context_immunity_disabled(mock_db_session, sample_playe
     players = sample_players[:3]
 
     # Mock player[0] has immunity (but should be ignored)
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == players[0].id:
             return GamePlayerEffect(
                 game_id=game_id,
@@ -541,7 +541,7 @@ def test_build_selection_context_with_multiple_double_chance_same_player(mock_db
     players = sample_players[:3]
 
     # Mock no immunity
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,

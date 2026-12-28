@@ -451,6 +451,45 @@ def _ach_transactions(env, user):
         PidorCoinTransaction.reason.like('achievement_%'))).all()
 
 
+def test_failed_reroll_with_new_player_charges_only_on_retry(scheduled_game, mocker):
+    from bot.handlers.game.coin_service import get_balance
+
+    env = scheduled_game
+    year, day = _reroll_env(env, winner_idx=1, today_winner_idx=0)
+    payer, winner = env.players
+    # A player joining after the draw has no effects row yet.
+    newcomer = TGUser(tg_id=3, first_name='Player3')
+    env.game.players.append(newcomer)
+    env.session.commit()
+    env.players = [payer, winner, newcomer]
+    game_id, payer_id, winner_id = env.game.id, payer.id, winner.id
+    effects = select(GamePlayerEffect).where(GamePlayerEffect.user_id == newcomer.id)
+    mocker.patch.object(selection_service, 'random').choice.return_value = winner
+    mocker.patch(
+        'bot.handlers.game.reroll_service.check_and_award_achievements',
+        side_effect=[RuntimeError('award failed'), []],
+    )
+
+    with pytest.raises(RuntimeError, match='award failed'):
+        _reroll(env, year, day)
+    env.session.rollback()
+    with Session(env.engine) as check:
+        result = check.exec(select(GameResult)).one()
+        assert result.reroll_available and result.winner_id == payer_id
+        assert get_balance(check, game_id, payer_id) == 100
+        assert get_balance(check, game_id, winner_id) == 0
+        assert check.exec(effects).first() is None
+
+    _reroll(env, year, day)
+    env.session.close()
+    with Session(env.engine) as check:
+        result = check.exec(select(GameResult)).one()
+        assert not result.reroll_available and result.winner_id == winner_id
+        assert get_balance(check, game_id, payer_id) == 100 - env.config.constants.reroll_price
+        assert get_balance(check, game_id, winner_id) == env.config.constants.coins_per_win
+        assert check.exec(effects).one().game_id == game_id
+
+
 def test_reroll_awards_first_blood_to_new_winner(scheduled_game, mocker):
     env = scheduled_game
     year, day = _reroll_env(env, 1, today_winner_idx=0)
