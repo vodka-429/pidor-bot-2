@@ -48,7 +48,7 @@ async def test_pidorfinal_cmd_shows_rules_before_date(mock_update, mock_context,
 
     # Mock get_all_missed_days
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Execute
     await pidorfinal_cmd(mock_update, mock_context)
@@ -92,7 +92,7 @@ async def test_pidorfinal_cmd_too_many_missed_days(mock_update, mock_context, mo
 
     # Mock get_all_missed_days to return too many days (>= 10)
     missed_days = list(range(1, 16))  # 15 days
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Execute
     await pidorfinal_cmd(mock_update, mock_context)
@@ -134,7 +134,7 @@ async def test_pidorfinal_cmd_already_exists(mock_update, mock_context, mock_gam
 
     # Mock get_all_missed_days to return valid count
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Execute
     await pidorfinal_cmd(mock_update, mock_context)
@@ -182,7 +182,7 @@ async def test_pidorfinal_cmd_success(mock_update, mock_context, mock_game, samp
 
     # Mock get_all_missed_days
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock bot.send_message for voting keyboard
     mock_voting_message = MagicMock()
@@ -213,7 +213,7 @@ async def test_pidorfinal_cmd_test_chat_bypass_date_check(mock_update, mock_cont
     mock_update.effective_chat.id = TEST_CHAT_ID
 
     # Mock is_test_chat to return True for this chat
-    mocker.patch('bot.handlers.game.commands.is_test_chat', return_value=True)
+    mocker.patch('bot.handlers.game.voting_helpers.is_test_chat', return_value=True)
 
     # Mock the query chain for Game
     mock_game_query = MagicMock()
@@ -244,7 +244,7 @@ async def test_pidorfinal_cmd_test_chat_bypass_date_check(mock_update, mock_cont
 
     # Mock get_all_missed_days
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock bot.send_message for voting keyboard
     mock_voting_message = MagicMock()
@@ -277,8 +277,7 @@ async def test_pidorfinal_cmd_test_chat_bypass_missed_days_check(mock_update, mo
     TEST_CHAT_ID = -4608252738
     mock_update.effective_chat.id = TEST_CHAT_ID
 
-    # Mock is_test_chat to return True for this chat in both modules
-    mocker.patch('bot.handlers.game.commands.is_test_chat', return_value=True)
+    # Mock is_test_chat to return True for this chat
     mocker.patch('bot.handlers.game.voting_helpers.is_test_chat', return_value=True)
 
     # Mock the query chain for Game
@@ -310,7 +309,7 @@ async def test_pidorfinal_cmd_test_chat_bypass_missed_days_check(mock_update, mo
 
     # Mock get_all_missed_days to return 15 days (more than 10)
     missed_days = list(range(1, 16))  # 15 days - should be limited to 10 in test chat
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock bot.send_message for voting keyboard
     mock_voting_message = MagicMock()
@@ -905,7 +904,7 @@ async def test_handle_vote_callback_voting_not_found(mock_update, mock_context, 
     from bot.handlers.game.commands import handle_vote_callback
 
     # Setup callback query
-    mock_query = MagicMock()
+    mock_query = AsyncMock()
     mock_query.data = "vote_999_123"  # Non-existent voting_id
     mock_query.from_user.id = 456
     mock_update.callback_query = mock_query
@@ -917,7 +916,7 @@ async def test_handle_vote_callback_voting_not_found(mock_update, mock_context, 
     await handle_vote_callback(mock_update, mock_context)
 
     # Verify error message
-    mock_query.answer.assert_called_once_with("❌ Голосование не найдено")
+    mock_query.answer.assert_awaited_once_with("❌ Голосование не найдено")
 
     # Verify commit was NOT called
     mock_context.db_session.commit.assert_not_called()
@@ -930,7 +929,7 @@ async def test_handle_vote_callback_invalid_callback_data(mock_update, mock_cont
     from bot.handlers.game.commands import handle_vote_callback
 
     # Setup callback query with invalid data
-    mock_query = MagicMock()
+    mock_query = AsyncMock()
     mock_query.data = "invalid_callback_data"
     mock_update.callback_query = mock_query
 
@@ -938,7 +937,7 @@ async def test_handle_vote_callback_invalid_callback_data(mock_update, mock_cont
     await handle_vote_callback(mock_update, mock_context)
 
     # Verify error message
-    mock_query.answer.assert_called_once_with("❌ Ошибка обработки голоса")
+    mock_query.answer.assert_awaited_once_with("❌ Ошибка обработки голоса")
 
     # Verify commit was NOT called
     mock_context.db_session.commit.assert_not_called()
@@ -1540,10 +1539,10 @@ async def test_date_formatting_escapes_dots(mock_update, mock_context, mock_game
     call_args = str(mock_update.effective_chat.send_message.call_args)
 
     # Verify that dates contain escaped dots
-    # The date should be formatted as "29\.12\.2024 15:30 МСК"
+    # The date should be formatted as "29\.12\.2024 18:30 МСК" (naive UTC in storage)
     # Note: call_args is a string representation, so we need to check for the actual escaped format
     assert "29\\\\.12\\\\.2024" in call_args, f"Expected escaped date format in message: {call_args}"
-    assert "15:30" in call_args, f"Expected time in message: {call_args}"
+    assert "18:30 МСК" in call_args, f"Expected time in message: {call_args}"
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,7 @@ from bot.handlers.game.voting_helpers import (
     get_year_leaders,
     format_weights_message,
     format_voting_results,
+    split_voting_message,
     count_voters,
     calculate_max_votes,
     calculate_voting_params,
@@ -312,10 +313,6 @@ def test_finalize_voting_no_votes(mock_context, sample_players, mocker):
     mock_weights_result = MagicMock()
     mock_weights_result.all.return_value = [(1, 1001, 5), (2, 1002, 3), (3, 1003, 2)]
 
-    # Setup candidates query (all players who had wins)
-    mock_candidates_result = MagicMock()
-    mock_candidates_result.all.return_value = [1, 2, 3]
-
     # Mock random.sample to return deterministic result
     import random
     mocker.patch.object(random, 'sample', return_value=[2])
@@ -324,7 +321,7 @@ def test_finalize_voting_no_votes(mock_context, sample_players, mocker):
     winner = sample_players[1]
     winner.id = 2
 
-    mock_context.db_session.exec.side_effect = [mock_weights_result, mock_candidates_result]
+    mock_context.db_session.exec.return_value = mock_weights_result
     mock_context.db_session.query.return_value.filter_by.return_value.one.return_value = winner
 
     # Execute with auto_vote_for_non_voters disabled to test old behavior
@@ -2151,18 +2148,13 @@ def test_finalize_voting_excluded_leaders_cannot_win(mock_context, sample_player
     mock_weights_result = MagicMock()
     mock_weights_result.all.return_value = [(1, 1001, 20), (2, 1002, 5), (3, 1003, 3)]
 
-    # Setup candidates result for _select_random_winners (только ID, не кортежи)
-    mock_candidates_result = MagicMock()
-    mock_candidates_result.all.return_value = [1, 2, 3]
-
     # Setup winner queries
     winner2 = sample_players[1]
     winner2.id = 2
     winner3 = sample_players[2]
     winner3.id = 3
 
-    # Мокаем exec для возврата разных результатов: сначала веса, потом кандидаты для random selection
-    mock_context.db_session.exec.side_effect = [mock_weights_result, mock_candidates_result]
+    mock_context.db_session.exec.return_value = mock_weights_result
 
     # Mock query to return different winners based on filter_by call
     def query_side_effect(*args, **kwargs):
@@ -2391,10 +2383,77 @@ def test_format_voting_rules_message(sample_players):
     assert "Чарли Браун \\(2 победы\\)" in result
     assert "❌ Алиса Смит НЕ УЧАСТВУЕТ \\(лидер года\\)" in result  # excluded leader
     assert "Максимум *1*" in result  # max votes info
-    assert "24 часа" in result  # duration info
+    assert "30 декабря" in result and "31 декабря" in result
+    assert "24 часа" not in result
     assert "Запустить голосование можно 29 или 30 декабря" in result  # date info
 
     # Verify proper MarkdownV2 escaping
     assert "\\(" in result  # parentheses escaped
     assert "\\)" in result
     assert "\\-" in result  # hyphens escaped
+
+
+def test_zero_win_voters_cannot_reverse_final_vote(mock_context):
+    # Два игрока без побед пытаются изменить результат 81–80.
+    voting = MagicMock(missed_days_count=1, candidate_ids_data='[3, 4]',
+                       votes_data='{"1001":[3],"1002":[4],"1003":[3],"1004":[4],"1005":[4],"1006":[4]}')
+    mock_context.db_session.exec.return_value.all.return_value = [
+        (1, 1001, 80), (2, 1002, 79), (3, 1003, 1), (4, 1004, 1),
+    ]
+    winners, results = finalize_voting(voting, mock_context, excluded_player_ids=[1])
+    assert (results[3]['weighted'], results[4]['weighted']) == (81, 80)
+    assert results[4]['votes'] == results[4]['unique_voters'] == 2
+    assert [player_id for player_id, _ in winners] == [3]
+
+
+def test_manual_telegram_ids_and_auto_vote_player_ids_do_not_collide(mock_context):
+    voting = MagicMock(missed_days_count=1, candidate_ids_data='[2, 3]', votes_data='{"2":[3],"1":[2]}')
+    # Telegram ID 2 принадлежит лидеру с ID 1 в БД. У Telegram ID 1 нет побед.
+    mock_context.db_session.exec.return_value.all.return_value = [(1, 2, 10), (2, 2002, 3), (3, 2003, 4)]
+    winners, results = finalize_voting(voting, mock_context, excluded_player_ids=[1])
+    assert results[2]['weighted'] == 3 and results[2]['votes'] == 0
+    assert results[3]['weighted'] == 14 and results[3]['votes'] == 1
+    assert results[3]['unique_voters'] == 2
+    assert [player_id for player_id, _ in winners] == [3]
+
+
+@pytest.mark.parametrize('snapshot,expected', [('[3, 4]', [3]), ('[]', [])])
+def test_random_fallback_never_picks_players_outside_original_ballot(mock_context, snapshot, expected):
+    voting = MagicMock(missed_days_count=4, candidate_ids_data=snapshot, votes_data='{"1001":[5]}')
+    mock_context.db_session.exec.return_value.all.return_value = [
+        (1, 1001, 10), (3, 1003, 3), (4, 1004, 4), (5, 1005, 1),
+    ]
+    winners, results = finalize_voting(
+        voting, mock_context, excluded_player_ids=[1], deactivated_player_ids={4},
+        auto_vote_for_non_voters=False,
+    )
+    assert [player_id for player_id, _ in winners] == expected
+    assert list(results) == expected
+
+
+def test_candidate_migration_preserves_existing_votes():
+    from importlib import import_module
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, inspect
+
+    migration = import_module("migrations.versions.a2b3c4d5e6f7_store_final_voting_candidates")
+    with create_engine("sqlite://").begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE finalvoting (id INTEGER PRIMARY KEY, votes_data VARCHAR)")
+        connection.exec_driver_sql("INSERT INTO finalvoting VALUES (1, ?)", ('{"1000":[2]}',))
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            row = connection.exec_driver_sql("SELECT votes_data, candidate_ids_data FROM finalvoting").one()
+            assert tuple(row) == ('{"1000":[2]}', None)
+            migration.downgrade()
+        assert 'candidate_ids_data' not in {c['name'] for c in inspect(connection).get_columns('finalvoting')}
+        assert connection.exec_driver_sql("SELECT votes_data FROM finalvoting").scalar() == '{"1000":[2]}'
+
+
+def test_voting_messages_keep_complete_markdown_rows_at_utf16_limit():
+    full_row = '*' + '🎲' * 2047 + '*'
+    next_row = r'• game\_user: *1*'
+    assert split_voting_message(full_row + '\n' + next_row) == [full_row, next_row]
+    assert split_voting_message('x' * 4094 + '\ny') == ['x' * 4094 + '\ny']
+    assert split_voting_message('x' * 4095 + '\ny') == ['x' * 4095, 'y']

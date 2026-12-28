@@ -17,7 +17,7 @@ from bot.handlers.game.commands import pidor_cmd, pidorules_cmd, pidoreg_cmd, \
     pidorbirthday_cmd, \
     pidorunreg_cmd, pidorremove_cmd, pidorstats_cmd, pidorall_cmd, pidorme_cmd, \
     pidoryearresults_cmd, pidoregmany_cmd, pidormissed_cmd, pidorfinal_cmd, \
-    pidorfinalstatus_cmd, handle_vote_callback, pidorfinalclose_cmd, \
+    pidorfinalstatus_cmd, handle_final_voting_open_callback, handle_vote_callback, pidorfinalclose_cmd, \
     pidorcoinsme_cmd, pidorcoinsstats_cmd, pidornews_cmd, pidorshop_cmd, \
     handle_shop_immunity_callback, handle_shop_immunity_target_callback, handle_shop_double_callback, \
     handle_shop_predict_callback, handle_shop_predict_select_callback, \
@@ -250,6 +250,7 @@ def init_dispatcher(application: Application, db_engine):
     # Регистрируем CallbackQueryHandler для голосования
     # В python-telegram-bot v21+ CallbackQueryHandler не поддерживает filters параметр
     # Фильтрация чатов должна выполняться внутри обработчика
+    application.add_handler(CallbackQueryHandler(handle_final_voting_open_callback, pattern=r'^finalopen_\d+_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_vote_callback, pattern=r'^vote_'))
 
     # Key-Value storage handlers

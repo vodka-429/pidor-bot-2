@@ -122,7 +122,7 @@ def test_expiry_times_are_unique_and_sorted():
 
     # Обе стандартные кнопки живут reroll_timeout_minutes - один момент.
     assert get_expiry_times(make_config(), now) == [now + timedelta(minutes=TTL)]
-    assert len(RESULT_BUTTONS) == 3
+    assert [spec.kind for spec in RESULT_BUTTONS] == ["reroll", "givecoins", "roulette", "final_voting"]
 
 
 def test_expiry_times_skip_disabled_buttons():

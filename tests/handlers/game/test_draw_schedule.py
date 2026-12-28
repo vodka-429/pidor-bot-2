@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,10 +8,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from bot.app.models import (
-    DoubleChancePurchase, Game, GamePlayerEffect, GameResult, PidorCoinTransaction, RouletteTable, TGUser,
+    DoubleChancePurchase, FinalVoting, Game, GamePlayerEffect, GameResult, PidorCoinTransaction, RouletteTable, TGUser,
 )
 from bot.handlers.game import selection_service
-from bot.handlers.game.commands import pidor_cmd
+from bot.handlers.game.commands import (
+    handle_final_voting_open_callback, handle_vote_callback, pidor_cmd, pidorfinal_cmd, pidorfinalstatus_cmd,
+)
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.draw_schedule_service import (
     MOSCOW_TZ, as_utc, choose_next_draw_at, format_draw_locked,
@@ -562,3 +565,534 @@ def test_reroll_respects_achievements_disabled(scheduled_game, mocker):
 
     assert awarded == []
     assert _achievements(env, env.players[1]) == set()
+
+
+@pytest.fixture
+def year_end(scheduled_game, mocker):
+    env = scheduled_game
+    env.clock.return_value = env.clock.return_value.replace(month=12, day=29, hour=23, minute=55)
+    env.rng.return_value = 1
+    env.choose = _force_winner(mocker, env.players[0])
+    mocker.patch('bot.handlers.game.voting_helpers.is_test_chat', return_value=False)
+    mocker.patch('bot.handlers.game.commands.get_enabled_chats', return_value=[env.game.chat_id])
+    env.chat = env.update.effective_chat
+    env.chat.send_message.return_value = SimpleNamespace(message_id=401, date=env.clock.return_value)
+    env.context.bot.send_message.return_value = SimpleNamespace(message_id=501)
+    return env
+
+
+def _seed_december(env, missing=1):
+    now = env.clock.return_value
+    env.session.add_all([
+        GameResult(game_id=env.game.id, winner_id=env.players[day % 2].id, year=now.year, day=day)
+        for day in range(missing + 1, now.timetuple().tm_yday)
+    ])
+    env.session.commit()
+
+
+async def _draw_december_29(env, missing=1):
+    _seed_december(env, missing)
+    await pidor_cmd(env.update, env.context)
+    markup = env.chat.send_message.await_args.kwargs['reply_markup']
+    if markup is None:
+        return None
+    buttons = [button for row in markup.inline_keyboard for button in row]
+    return next((button for button in buttons if button.callback_data.startswith('finalopen_')), None)
+
+
+async def _open_ballot(env, button):
+    env.update.callback_query = SimpleNamespace(
+        data=button.callback_data, message=env.chat.send_message.return_value,
+        answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+        from_user=SimpleNamespace(id=env.players[0].tg_id),
+    )
+    await handle_final_voting_open_callback(env.update, env.context)
+    env.update.callback_query.answer.assert_awaited_once()
+
+
+@pytest.mark.parametrize('scheduled', [True, False])
+async def test_final_vote_between_draws(year_end, scheduled):
+    env = year_end
+    env.config.constants.random_start_enabled = scheduled
+    env.config.constants.roulette_enabled = True
+    button = await _draw_december_29(env)
+    assert button.text == '🗳 Начать финальное голосование'
+    await _open_ballot(env, button)
+    vote = env.session.exec(select(FinalVoting)).one()
+    assert json.loads(vote.missed_days_list) == [1]
+    assert json.loads(vote.excluded_leaders_data) == [{'player_id': env.players[0].id, 'wins': 182}]
+    ballot = env.context.bot.send_message.await_args.kwargs
+    assert '30 декабря' in ballot['text'] and '24 часа' not in ballot['text']
+    assert len(ballot['reply_markup'].inline_keyboard[0]) == 1
+    refreshed = env.context.bot.edit_message_reply_markup.await_args.kwargs['reply_markup']
+    assert [b.callback_data.split('_')[0] for row in refreshed.inline_keyboard for b in row] == ['rlopen']
+
+    await _open_ballot(env, button)
+    env.context.bot.send_message.assert_awaited_once()
+    env.update.callback_query.data = ballot['reply_markup'].inline_keyboard[0][0].callback_data
+    await handle_vote_callback(env.update, env.context)
+    assert json.loads(vote.votes_data) == {str(env.players[0].tg_id): [env.players[1].id]}
+    await pidorfinalstatus_cmd(env.update, env.context)
+    assert '23:55 МСК' in env.chat.send_message.await_args.args[0]
+    assert '31 декабря' in env.chat.send_message.await_args.args[0]
+
+    await pidor_cmd(env.update, env.context)  # Повторный /pidor 29-го
+    assert vote.ended_at is None
+    env.clock.return_value += timedelta(minutes=5)
+    if scheduled:
+        await pidor_cmd(env.update, env.context)
+        assert 'Рано!' in env.chat.send_message.await_args.args[0]
+        assert vote.ended_at is None
+        env.clock.return_value += timedelta(hours=1)
+
+    env.choose.return_value.winner = env.players[1]
+    env.choose.return_value.had_immunity = True
+    env.choose.return_value.protected_player = env.players[0]
+    env.chat.send_message.reset_mock()
+    env.chat.send_message.return_value = SimpleNamespace(message_id=402, date=env.clock.return_value)
+    await pidor_cmd(env.update, env.context)
+    env.context.bot.get_chat_member.assert_not_awaited()
+    assert as_utc(vote.ended_at) == as_utc(env.clock.return_value)
+    assert not vote.is_results_hidden
+    env.context.bot.edit_message_reply_markup.assert_any_await(
+        chat_id=env.game.chat_id, message_id=501, reply_markup=None,
+    )
+    messages = [call.args[0] for call in env.chat.send_message.await_args_list]
+    assert 'Результаты финального голосования' in messages[0]
+    assert 'защищён' in messages[1]
+    assert r'362\.0' in messages[0]  # Без пропуска и без победы 30-го.
+    assert 'Таблица за' in messages[-1] and 'player2 — 182' in messages[-1]
+    assert 'player1 — 182' in messages[-1]
+    filled = env.session.exec(select(GameResult).where(GameResult.day == 1)).one()
+    assert filled.winner_id == env.players[1].id and filled.created_at is None
+    await pidor_cmd(env.update, env.context)
+    assert env.chat.send_message.await_count == len(messages)
+    assert len(env.session.exec(select(GameResult)).all()) == env.clock.return_value.timetuple().tm_yday
+
+
+async def test_final_vote_31_fallback_precedes_year_tiebreaker(year_end):
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    env.clock.return_value += timedelta(days=2)
+    env.choose.return_value.winner = env.players[1]
+    env.chat.send_message.reset_mock()
+    await pidor_cmd(env.update, env.context)
+
+    messages = [call.args[0] for call in env.chat.send_message.await_args_list]
+    assert 'Результаты финального голосования' in messages[1]  # После сообщения о пропущенном дне.
+    assert 'Таблица за' in messages[-1] and '183' in messages[-1]
+    today = env.clock.return_value.timetuple().tm_yday
+    days = set(env.session.exec(select(GameResult.day)).all())
+    assert 1 in days and today - 1 not in days and today + 1 in days
+
+
+async def test_final_vote_stays_open_on_skipped_or_failed_draw(year_end, mocker):
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    env.clock.return_value += timedelta(days=1)
+    env.choose.return_value.all_protected = True
+    await pidor_cmd(env.update, env.context)
+    assert env.session.exec(select(FinalVoting)).one().ended_at is None
+
+    env.choose.return_value.all_protected = False
+    env.chat.send_message.reset_mock()
+    commit = mocker.patch.object(env.session, 'commit', side_effect=IntegrityError('commit', {}, Exception()))
+    with pytest.raises(IntegrityError):
+        await pidor_cmd(env.update, env.context)
+    env.session.rollback()
+    env.chat.send_message.assert_not_awaited()
+    with Session(env.engine) as restarted:
+        assert restarted.exec(select(FinalVoting)).one().ended_at is None
+        assert not restarted.exec(select(GameResult).where(GameResult.day == 1)).all()
+    mocker.stop(commit)
+    await pidor_cmd(env.update, env.context)
+    assert env.session.exec(select(FinalVoting)).one().ended_at is not None
+    assert env.session.exec(select(GameResult).where(GameResult.day == 1)).one()
+
+
+@pytest.mark.parametrize('missing', [0, 10])
+async def test_no_button_or_manual_vote_outside_missed_days_limit(year_end, missing):
+    env = year_end
+    assert await _draw_december_29(env, missing=missing) is None
+    await pidorfinal_cmd(env.update, env.context)
+    assert not env.session.exec(select(FinalVoting)).all()
+
+
+async def test_final_vote_requires_current_result_and_chat(year_end):
+    env = year_end
+    button = await _draw_december_29(env)
+    env.chat.id -= 1
+    await _open_ballot(env, button)
+    env.chat.id = env.game.chat_id
+    env.chat.send_message.return_value.message_id += 1
+    await _open_ballot(env, button)
+    env.chat.send_message.return_value.message_id -= 1
+    env.clock.return_value += timedelta(minutes=5)
+    await _open_ballot(env, button)
+    assert not env.session.exec(select(FinalVoting)).all()
+    env.context.bot.send_message.assert_not_awaited()
+
+
+async def test_final_vote_no_candidates_when_every_player_leads(year_end):
+    env = year_end
+    env.choose.return_value.winner = env.players[1]
+    assert await _draw_december_29(env) is None
+    await pidorfinal_cmd(env.update, env.context)
+    assert 'Нет кандидатов' in env.chat.send_message.await_args.args[0]
+    assert not env.session.exec(select(FinalVoting)).all()
+
+
+async def test_final_vote_manual_start_and_leap_year(year_end):
+    env = year_end
+    env.clock.return_value = env.clock.return_value.replace(year=2028)
+    button = await _draw_december_29(env, missing=9)
+    assert button.callback_data == f'finalopen_{env.game.id}_2028_364'
+    await pidorfinal_cmd(env.update, env.context)
+    env.context.bot.edit_message_reply_markup.assert_awaited_once_with(
+        chat_id=env.game.chat_id, message_id=401, reply_markup=None,
+    )
+    await _open_ballot(env, button)
+    env.context.bot.send_message.assert_awaited_once()
+    env.clock.return_value += timedelta(days=1)
+    await pidor_cmd(env.update, env.context)
+    vote = env.session.exec(select(FinalVoting)).one()
+    assert vote.ended_at is not None
+    assert json.loads(vote.winners_data) == [{'winner_id': env.players[1].id, 'days_count': 9}]
+    assert len(env.session.exec(select(GameResult)).all()) == 365
+
+
+async def test_final_vote_when_last_candidate_leaves(year_end):
+    from bot.app.models import GamePlayer
+
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    env.game.players.append(TGUser(tg_id=3, first_name='New'))
+    env.session.exec(select(GamePlayer).where(GamePlayer.user_id == env.players[1].id)).one().is_active = False
+    env.session.commit()
+    env.clock.return_value += timedelta(days=1)
+    env.chat.send_message.reset_mock()
+    await pidor_cmd(env.update, env.context)
+    assert 'Нет кандидатов' in env.chat.send_message.await_args_list[0].args[0]
+    assert env.session.exec(select(FinalVoting)).one().ended_at is not None
+    assert env.session.exec(select(GameResult).where(GameResult.day == env.clock.return_value.timetuple().tm_yday)).one()
+    assert not env.session.exec(select(GameResult).where(GameResult.day == 1)).all()
+    await pidorfinalstatus_cmd(env.update, env.context)
+    assert 'Распределено дней: 0' in env.chat.send_message.await_args.args[0]
+
+
+async def test_final_vote_retry_if_telegram_fails_to_post_ballot(year_end):
+    from telegram.error import TelegramError
+
+    env = year_end
+    button = await _draw_december_29(env)
+    env.context.bot.send_message.side_effect = TelegramError("unavailable")
+    with pytest.raises(TelegramError):
+        await _open_ballot(env, button)
+    assert not env.session.exec(select(FinalVoting)).all()
+    env.context.bot.send_message.side_effect = None
+    await _open_ballot(env, button)
+    assert env.session.exec(select(FinalVoting)).one().voting_message_id == 501
+
+
+async def test_final_vote_immunity_announcement_failure_keeps_result_and_button(year_end):
+    from telegram.error import BadRequest
+
+    env = year_end
+    env.choose.return_value.had_immunity = True
+    env.choose.return_value.protected_player = env.players[1]
+
+    def deliver(text, **kwargs):
+        if 'защищён' in text:
+            raise BadRequest("immunity announcement failed")
+        return env.chat.send_message.return_value
+
+    env.chat.send_message.side_effect = deliver
+    button = await _draw_december_29(env)
+    await _open_ballot(env, button)
+    assert env.session.exec(select(FinalVoting)).one()
+    await pidor_cmd(env.update, env.context)
+    assert env.choose.call_count == 1
+    assert env.session.exec(select(PidorCoinTransaction).where(
+        PidorCoinTransaction.reason == 'immunity_save',
+    )).one().user_id == env.players[1].id
+
+
+async def test_final_vote_manual_open_before_draw_on_29(year_end):
+    env = year_end
+    _seed_december(env)
+    await pidorfinal_cmd(env.update, env.context)
+    intro = env.context.bot.send_message.await_args.kwargs['text']
+    await pidorfinalstatus_cmd(env.update, env.context)
+    status = env.chat.send_message.await_args.args[0]
+    await pidor_cmd(env.update, env.context)
+    assert env.session.exec(select(FinalVoting)).one().ended_at is None
+    for message in (intro, status):
+        assert '30 декабря' in message and '31' in message
+
+
+async def test_final_vote_does_not_add_reroll_winner_to_ballot(year_end):
+    from bot.handlers.game.coin_service import add_coins
+
+    env = year_end
+    now = env.clock.return_value
+    leader, candidate = env.players
+    newcomer = TGUser(tg_id=103, first_name='New')
+    env.game.players.append(newcomer)
+    env.session.commit()
+    env.players = [leader, candidate, newcomer]
+    env.session.add_all([
+        GameResult(game_id=env.game.id, winner_id=candidate.id if day < 8 else leader.id, year=now.year, day=day)
+        for day in range(5, now.timetuple().tm_yday)
+    ])
+    env.session.commit()
+    await pidor_cmd(env.update, env.context)
+    button = env.chat.send_message.await_args.kwargs['reply_markup'].inline_keyboard[-1][0]
+    await _open_ballot(env, button)
+    ballot = env.context.bot.send_message.await_args.kwargs['reply_markup']
+    assert [b.text.split()[0] for row in ballot.inline_keyboard for b in row] == [candidate.first_name]
+
+    env.config.constants.reroll_enabled = True
+    add_coins(env.session, env.game.id, leader.id, 100, now.year, 'test')
+    env.choose.return_value.winner = newcomer
+    _reroll(env, now.year, now.timetuple().tm_yday)
+    env.config.constants.reroll_enabled = False
+    env.session.expire_all()
+    env.clock.return_value += timedelta(days=1)
+    await pidor_cmd(env.update, env.context)
+    awarded = env.session.exec(select(GameResult.winner_id).where(GameResult.day <= 4)).all()
+    assert awarded == [candidate.id] * 4
+    vote = env.session.exec(select(FinalVoting)).one()
+    assert json.loads(vote.winners_data) == [{'winner_id': candidate.id, 'days_count': 4}]
+
+
+@pytest.mark.parametrize('manual', [True, False])
+async def test_final_vote_large_results_fit_telegram(year_end, manual, mocker):
+    from bot.handlers.game.commands import pidorfinalclose_cmd
+
+    env = year_end
+    now = env.clock.return_value
+    candidates = [
+        TGUser(tg_id=1000 + i, first_name=f'Имя{i} ' + '🎲' * 26, username=f'game_user_{i:02}')
+        for i in range(65)
+    ]
+    env.game.players.extend(candidates)
+    env.session.commit()
+    env.session.add_all([
+        GameResult(game_id=env.game.id, year=now.year, day=day,
+                   winner_id=candidates[day-2].id if day < 67 else env.players[0].id)
+        for day in range(2, now.timetuple().tm_yday)
+    ])
+    env.session.commit()
+    await pidor_cmd(env.update, env.context)
+    button = env.chat.send_message.await_args.kwargs['reply_markup'].inline_keyboard[-1][0]
+    await _open_ballot(env, button)
+    opening = env.context.bot.send_message.await_args_list
+    assert len(opening) > 1
+    assert all(len(call.kwargs['text'].encode('utf-16-le')) // 2 <= 4096 for call in opening)
+    assert all('reply_markup' not in call.kwargs for call in opening[:-1])
+    assert sum(map(len, opening[-1].kwargs['reply_markup'].inline_keyboard)) == 65
+    env.clock.return_value += timedelta(days=1)
+    env.chat.send_message.reset_mock()
+    if manual:
+        env.update.effective_user = SimpleNamespace(id=env.players[0].tg_id)
+        env.context.bot.get_chat_member.return_value = SimpleNamespace(status='administrator')
+        mocker.patch('bot.handlers.game.commands.get_allowed_final_voting_closers', return_value=[])
+        await pidorfinalclose_cmd(env.update, env.context)
+    else:
+        await pidor_cmd(env.update, env.context)
+
+    messages = [call.args[0] for call in env.chat.send_message.await_args_list]
+    assert all(0 < len(text.encode('utf-16-le')) // 2 <= 4096 for text in messages)
+    combined = '\n'.join(messages)
+    assert combined.count('Результаты финального голосования') == 1
+    for i in range(65):
+        assert combined.count(rf'• game\_user\_{i:02}:') == 1
+    assert 'Распределение пропущенных дней' in combined and 'Таблица за' in combined
+
+
+async def test_final_vote_recovers_missing_button_on_repeat_without_new_rewards(year_end):
+    from telegram.error import BadRequest
+
+    env = year_end
+    env.chat.send_message.side_effect = BadRequest('result delivery failed')
+    with pytest.raises(BadRequest):
+        await _draw_december_29(env)
+    env.chat.send_message.side_effect = None
+    transactions = env.session.exec(select(PidorCoinTransaction.id)).all()
+    repeat = env.update.message.reply_markdown_v2
+    repeat.return_value = SimpleNamespace(message_id=403, date=env.clock.return_value)
+    await pidor_cmd(env.update, env.context)
+    keyboard = repeat.await_args.kwargs['reply_markup']
+    assert len(keyboard.inline_keyboard) == 1
+    button = keyboard.inline_keyboard[0][0]
+    assert button.callback_data.startswith('finalopen_')
+    await pidor_cmd(env.update, env.context)
+    assert 'reply_markup' not in repeat.await_args.kwargs
+    assert env.session.exec(select(PidorCoinTransaction.id)).all() == transactions
+    assert env.choose.call_count == 1
+
+    env.chat.send_message.return_value = repeat.return_value
+    await _open_ballot(env, button)
+    assert env.session.exec(select(FinalVoting)).one()
+
+
+async def test_final_vote_rejects_non_candidate_or_voter_without_wins(year_end):
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    voting = env.session.exec(select(FinalVoting)).one()
+    query = env.update.callback_query
+    query.data = f'vote_{voting.id}_{env.players[0].id}'  # лидер вне бюллетеня
+    await handle_vote_callback(env.update, env.context)
+    assert 'нет в бюллетене' in query.answer.await_args.args[0]
+    query.data = f'vote_{voting.id}_{env.players[1].id}'
+    newcomer = TGUser(tg_id=9000, first_name='New')
+    env.game.players.append(newcomer)
+    env.session.commit()
+    query.from_user.id = newcomer.tg_id
+    await handle_vote_callback(env.update, env.context)
+    assert 'хотя бы одна победа' in query.answer.await_args.args[0]
+    assert json.loads(voting.votes_data) == {}
+
+
+@pytest.mark.parametrize('failed_text', [
+    '/pidor2026', 'Сегодня день рождения', 'First stage', 'Second stage', 'Third stage',
+    'Следующий розыгрыш доступен', r'TIE\-BREAKER', 'ПОБЕДИТЕЛЬ 2026 ГОДА',
+])
+async def test_tiebreaker_survives_failed_announcement_and_restart(year_end, failed_text, mocker):
+    from telegram.error import BadRequest
+
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    env.clock.return_value += timedelta(days=2)
+    env.choose.return_value.winner = env.players[1]
+    today = env.clock.return_value.timetuple().tm_yday
+    env.choose.return_value.birthday_players = [env.players[0]]
+    for stage, text in ((stage1, 'First stage'), (stage2, 'Second stage'), (stage3, 'Third stage')):
+        mocker.patch.object(stage, 'phrases', [text])
+    env.chat.send_message.reset_mock()
+    delivered = []
+
+    def deliver(text, **kwargs):
+        if failed_text in text:
+            raise BadRequest('year-end announcement failed')
+        delivered.append(text)
+        return env.chat.send_message.return_value
+
+    env.chat.send_message.side_effect = deliver
+    await pidor_cmd(env.update, env.context)
+    assert any(failed_text in call.args[0] for call in env.chat.send_message.await_args_list)
+    assert any('Таблица за' in text for text in delivered)
+    if failed_text == 'Следующий розыгрыш доступен':
+        assert any('пидор дня' in text and env.players[1].username in text for text in delivered)
+    else:
+        assert any('Следующий розыгрыш доступен' in text for text in delivered)
+    if 'ПОБЕДИТЕЛЬ' not in failed_text:
+        assert any('ПОБЕДИТЕЛЬ 2026 ГОДА' in text for text in delivered)
+
+    env.chat.send_message.side_effect = None
+    game_id, user_id = env.game.id, env.context.tg_user.id
+    with Session(env.engine) as restarted:
+        vote = restarted.exec(select(FinalVoting)).one()
+        assert vote.ended_at is not None
+        main = restarted.exec(select(GameResult).where(GameResult.day == today)).one()
+        extra = restarted.exec(select(GameResult).where(GameResult.day == today + 1)).one()
+        assert extra.created_at is None
+        reward = restarted.exec(select(PidorCoinTransaction).where(
+            PidorCoinTransaction.reason == 'tiebreaker_win',
+        )).one()
+        assert (reward.game_id, reward.year, reward.user_id, reward.amount) == (
+            game_id, main.year, extra.winner_id, env.config.constants.coins_per_win,
+        )
+        transactions = restarted.exec(select(PidorCoinTransaction.id)).all()
+        context = SimpleNamespace(db_session=restarted, tg_user=restarted.get(TGUser, user_id), bot=env.context.bot)
+        for _ in range(2):
+            await pidor_cmd(env.update, context)
+            reply = env.update.message.reply_markdown_v2.await_args.args[0]
+            assert main.winner.username in reply.splitlines()[0]
+            assert f'Победитель дополнительного розыгрыша — *{extra.winner.username}*' in reply
+        assert restarted.exec(select(PidorCoinTransaction.id)).all() == transactions
+        assert restarted.exec(select(GameResult).where(GameResult.day == today + 1)).one() == extra
+    assert env.choose.call_count == 2  # 29 и 31 декабря
+
+
+async def test_tiebreaker_reward_error_rolls_back_vote_and_daily_draw(year_end, mocker):
+    from bot.handlers.game import commands
+
+    env = year_end
+    await _open_ballot(env, await _draw_december_29(env))
+    env.clock.return_value += timedelta(days=2)
+    env.choose.return_value.winner = env.players[1]
+    today = env.clock.return_value.timetuple().tm_yday
+    transactions = env.session.exec(select(PidorCoinTransaction.id)).all()
+    next_draw = env.game.next_draw_at
+    env.chat.send_message.reset_mock()
+    add_coins = commands.add_coins
+
+    def stop_reward(session, game_id, user_id, amount, year, reason, **kwargs):
+        if reason == 'tiebreaker_win':
+            raise IntegrityError('tiebreaker', {}, Exception())
+        return add_coins(session, game_id, user_id, amount, year, reason, **kwargs)
+
+    failure = mocker.patch.object(commands, 'add_coins', side_effect=stop_reward)
+    with pytest.raises(IntegrityError):
+        await pidor_cmd(env.update, env.context)
+    env.session.rollback()
+    assert env.session.exec(select(FinalVoting)).one().ended_at is None
+    assert not env.session.exec(select(GameResult).where(GameResult.day.in_([1, today, today + 1]))).all()
+    assert env.session.exec(select(PidorCoinTransaction.id)).all() == transactions
+    assert env.game.next_draw_at == next_draw
+    assert not any('Результаты финального голосования' in c.args[0] for c in env.chat.send_message.await_args_list)
+    mocker.stop(failure)
+    await pidor_cmd(env.update, env.context)
+    assert env.session.exec(select(GameResult).where(GameResult.day == today + 1)).one()
+    assert env.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == 'tiebreaker_win')).one()
+
+
+@pytest.mark.parametrize('year,scheduled', [(2026, True), (2028, False)])
+@pytest.mark.parametrize('outage', [False, True], ids=['interrupted', 'telegram-down'])
+async def test_tiebreaker_is_durable_before_first_announcement_without_voting(year_end, year, scheduled, outage):
+    from asyncio import CancelledError
+    from telegram.error import NetworkError
+
+    env = year_end
+    env.config.constants.random_start_enabled = scheduled
+    env.clock.return_value = env.clock.return_value.replace(year=year, day=31)
+    day = env.clock.return_value.timetuple().tm_yday
+    env.session.add(GameResult(game_id=env.game.id, winner_id=env.players[1].id, year=year, day=day - 1))
+    env.session.commit()
+    if outage:
+        env.chat.send_message.side_effect = NetworkError('Telegram unavailable')
+        await pidor_cmd(env.update, env.context)
+        assert any('ПОБЕДИТЕЛЬ' in call.args[0] for call in env.chat.send_message.await_args_list)
+    else:
+        # Процесс остановился на первом сообщении после коммита, до объявления ничьей.
+        env.chat.send_message.side_effect = CancelledError()
+        with pytest.raises(CancelledError):
+            await pidor_cmd(env.update, env.context)
+    assert f'/pidor{year}' in env.chat.send_message.await_args_list[0].args[0]
+    env.session.rollback()
+    with Session(env.engine) as restarted:
+        results = restarted.exec(select(GameResult).order_by(GameResult.day)).all()
+        assert [row.day for row in results] == [day - 1, day, day + 1]
+        assert results[-1].created_at is None
+        assert results[-2].created_at is not None
+        assert restarted.exec(select(PidorCoinTransaction.user_id).where(
+            PidorCoinTransaction.reason == 'tiebreaker_win',
+        )).one() == results[-1].winner_id
+        assert restarted.exec(select(FinalVoting)).all() == []
+
+
+async def test_no_tiebreaker_on_repeat_with_single_leader(year_end):
+    env = year_end
+    env.clock.return_value = env.clock.return_value.replace(day=31)
+    now = env.clock.return_value
+    day = now.timetuple().tm_yday
+    env.session.add(GameResult(game_id=env.game.id, winner_id=env.players[0].id, year=now.year, day=day - 1))
+    env.session.commit()
+    await pidor_cmd(env.update, env.context)
+    await pidor_cmd(env.update, env.context)
+    assert 'дополнительного розыгрыша' not in env.update.message.reply_markdown_v2.await_args.args[0]
+    assert not env.session.exec(select(GameResult).where(GameResult.day > day)).all()
+    assert not env.session.exec(select(PidorCoinTransaction).where(
+        PidorCoinTransaction.reason == 'tiebreaker_win',
+    )).all()

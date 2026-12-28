@@ -576,26 +576,20 @@ def test_after_midnight_table_gets_draw_day(env):
     assert ok and target == (YEAR, TODAY_DAY)
 
 
-@pytest.mark.asyncio
-async def test_year_end_records_do_not_start_a_new_roulette_round(env, mocker):
+def test_year_end_records_do_not_start_a_new_roulette_round(env):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
-    from bot.handlers.game.commands import run_tiebreaker
+    from bot.handlers.game.commands import settle_tiebreaker
     from bot.handlers.game.voting_helpers import create_game_results_for_winners
 
     session, game, players, holder = env
     config = holder["config"]
-    mocker.patch("bot.handlers.game.commands.get_config", return_value=config)
-    mocker.patch("bot.handlers.game.commands.asyncio.sleep", new_callable=AsyncMock)
     last_game = _result(session, game, players, created_at=NOW)
     create_game_results_for_winners(
         [(players[1].id, players[1])], [last_game.day + 1], game.id, last_game.year, session,
     )
-    await run_tiebreaker(
-        SimpleNamespace(effective_chat=SimpleNamespace(id=game.chat_id, send_message=AsyncMock())),
-        SimpleNamespace(db_session=session, game=game), players, last_game.year,
-    )
+    assert settle_tiebreaker(SimpleNamespace(db_session=session, game=game), last_game.year, config)
+    session.commit()
     assert len(session.exec(select(GameResult)).all()) == 3
     assert can_open_table(session, game.id, TODAY, config.constants, NOW) == (
         True, "success", (last_game.year, last_game.day),
