@@ -5,7 +5,6 @@ import logging
 import random
 from datetime import datetime
 from typing import List, Optional
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, null, text
 from sqlmodel import select
@@ -29,10 +28,12 @@ from bot.handlers.game.text_static import STATS_PERSONAL, \
 from bot.handlers.game.membership_service import (
     get_active_players, get_deactivated_player_ids, reactivate_player, remove_inactive_players
 )
-from bot.handlers.game.voting_helpers import get_player_weights, get_year_leaders
-from bot.handlers.game.config import is_test_chat, get_config
+from bot.handlers.game.voting_helpers import (
+    get_all_missed_days, get_player_weights, get_year_leaders, prepare_final_ballot,
+)
+from bot.handlers.game.config import ChatConfig, get_config, get_enabled_chats, is_test_chat
 from bot.handlers.game.draw_schedule_service import (
-    MOSCOW_TZ, as_utc, choose_next_draw_at, day_to_date, format_draw_locked, format_next_draw, latest_draw,
+    MOSCOW_TZ, as_utc, choose_next_draw_at, day_to_date, format_draw_locked, format_next_draw, latest_draw, lock_game,
 )
 from bot.handlers.game.coin_service import add_coins, get_balance, get_leaderboard, get_leaderboard_by_year, get_leaderboard_by_year_with_deposits, compute_redistribution_swap
 from bot.handlers.game.shop_service import is_leap_year, get_days_in_year, spend_coins
@@ -61,23 +62,6 @@ def get_missed_days_count(db_session, game_id: int, current_year: int, current_d
     # Считаем пропущенные дни между последней игрой и текущим днём
     missed = current_day - last_result.day - 1
     return max(0, missed)
-
-
-def get_all_missed_days(db_session, game_id: int, current_year: int, current_day: int) -> list[int]:
-    """Получение списка всех пропущенных дней в году"""
-    # Получаем все дни, когда проводились игры в текущем году
-    played_days = db_session.query(GameResult.day).filter_by(
-        game_id=game_id,
-        year=current_year
-    ).all()
-
-    played_days_set = {day[0] for day in played_days}
-
-    # Все дни от 1 до текущего дня, которые не были сыграны
-    all_days = set(range(1, current_day))
-    missed_days = sorted(all_days - played_days_set)
-
-    return missed_days
 
 
 def get_dramatic_message(days_count: int) -> str:
@@ -222,7 +206,7 @@ async def send_result_with_reroll_button(
                 delay_seconds,
             ))
 
-    if config.constants.roulette_enabled:
+    if config.constants.roulette_enabled or (now.month == 12 and now.day in (30, 31)):
         # После публикации нового результата закрываем старую клавиатуру.
         previous = latest_draw(context.db_session, context.game.id, previous=True)
         if previous is not None and previous.reroll_message_id:
@@ -276,6 +260,9 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
     current_date = current_dt.date()
     last_day = current_dt.month == 12 and current_dt.day >= 31
     scheduled = config.constants.random_start_enabled
+    may_close_voting = current_dt.month == 12 and current_dt.day in (30, 31)
+    if may_close_voting:
+        lock_game(context.db_session, context.game.id)
 
     game_result: GameResult = context.db_session.query(GameResult).filter_by(game_id=context.game.id, year=cur_year, day=cur_day).one_or_none()
     if game_result:
@@ -347,6 +334,19 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             logger.warning(f"All players are protected in game {context.game.id}")
             return
 
+        # Закрываем только на новом состоявшемся розыгрыше. Вес голоса ещё не включает сегодняшний результат.
+        voting = None
+        if may_close_voting:
+            voting = context.db_session.exec(
+                select(FinalVoting).where(
+                    FinalVoting.game_id == context.game.id,
+                    FinalVoting.year == cur_year,
+                    FinalVoting.ended_at.is_(None),
+                ).with_for_update()
+            ).one_or_none()
+        if voting is not None:
+            voting_message = _settle_final_voting(context, voting, current_dt)
+
         winner = selection_result.winner
         winner_had_double_chance = selection_result.had_double_chance
         is_self_pidor = winner.id == context.tg_user.id
@@ -364,7 +364,8 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 spend_coins(context.db_session, context.game.id, rich_user.id, delta, cur_year, "coin_swap_give", auto_commit=False)
                 logger.info(f"Coin swap: {winner.id} +{delta}, {rich_user.id} -{delta}")
 
-        # Если сработала защита - показываем сообщение и начисляем койны
+        # Объявляем срабатывание защиты только после записи результата и итогов голосования.
+        immunity_message = None
         if selection_result.had_immunity and selection_result.protected_player:
             protected_player = selection_result.protected_player
             buyer_id = selection_result.immunity_buyer_id
@@ -378,7 +379,6 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 add_coins(context.db_session, context.game.id, buyer_id, config.constants.immunity_buyer_reward, cur_year, "immunity_buyer_reward", auto_commit=False)
                 logger.debug(f"Awarded {config.constants.immunity_buyer_reward} coins to immunity buyer {buyer_id}")
 
-            # Показываем сообщение о срабатывании защиты
             from html import escape as html_escape
             from sqlmodel import select as sa_select
             buyer_username = protected_player.full_username()
@@ -388,17 +388,13 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 if buyer_user:
                     buyer_username = buyer_user.full_username()
 
-            await update.effective_chat.send_message(
-                immunity_msgs['activated_in_game'].format(
-                    protected_username=html_escape(protected_player.full_username()),
-                    protected_username_plain=protected_player.full_username(),
-                    protected_amount=config.constants.coins_per_win,
-                    buyer_username_plain=buyer_username,
-                    buyer_amount=config.constants.immunity_buyer_reward
-                ),
-                parse_mode="HTML"
+            immunity_message = immunity_msgs['activated_in_game'].format(
+                protected_username=html_escape(protected_player.full_username()),
+                protected_username_plain=protected_player.full_username(),
+                protected_amount=config.constants.coins_per_win,
+                buyer_username_plain=buyer_username,
+                buyer_amount=config.constants.immunity_buyer_reward,
             )
-            await asyncio.sleep(config.constants.game_result_time_delay)
 
         # Сбрасываем двойной шанс у победителя (если был активен)
         reset_double_chance(context.db_session, context.game.id, winner.id, current_date)
@@ -533,6 +529,16 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         logger.debug("Committed game result, coin transactions, and achievements")
         if scheduled:
             logger.info("Next draw scheduled: game_id=%s next_draw_at=%s", context.game.id, context.game.next_draw_at)
+
+        if voting is not None:
+            try:
+                await _announce_final_voting(update, context, voting, voting_message)
+            except TelegramError:
+                logger.exception("Could not announce final vote in game %s", context.game.id)
+
+        if immunity_message:
+            await update.effective_chat.send_message(immunity_message, parse_mode="HTML")
+            await asyncio.sleep(config.constants.game_result_time_delay)
 
         if last_day:
             logger.debug("Sending year results announcement")
@@ -721,9 +727,11 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 # Извлекаем только объекты TGUser
                 leaders = [player for player, wins in year_leaders]
                 await run_tiebreaker(update, context, leaders, cur_year)
-                return  # Завершаем выполнение, tie-breaker уже объявил результат
             else:
                 logger.debug("Single leader detected, no tie-breaker needed")
+
+        if voting is not None:
+            await update.effective_chat.send_message(_final_standings(context, cur_year), parse_mode="MarkdownV2")
 
 
 async def pidorules_cmd(update: Update, _context: CallbackContext):
@@ -1046,174 +1054,109 @@ async def pidormissed_cmd(update: Update, context: GECallbackContext):
 
 @ensure_game
 async def pidorfinal_cmd(update: Update, context: GECallbackContext):
-    """Запустить финальное голосование для распределения пропущенных дней"""
-    from bot.handlers.game.text_static import (
-        FINAL_VOTING_ERROR_DATE,
-        FINAL_VOTING_ERROR_TOO_MANY, FINAL_VOTING_ERROR_ALREADY_EXISTS
+    """Ручной запуск и просмотр правил вне сезона."""
+    lock_game(context.db_session, context.game.id)
+    await _start_final_voting(update, context, get_config(update.effective_chat.id), current_datetime())
+
+
+async def handle_final_voting_open_callback(update: Update, context: GECallbackContext):
+    """Любой участник чата может открыть голосование под актуальным результатом 29 декабря."""
+    from bot.handlers.game.result_keyboard_service import (
+        FINAL_VOTING_SPEC, is_final_voting_draw, require_current_action,
     )
-    from bot.handlers.game.voting_helpers import (
-        create_voting_keyboard, get_player_weights, format_weights_message, get_year_leaders,
-        format_voting_rules_message, calculate_max_votes, calculate_voting_params
-    )
 
-    logger.info(f"pidorfinal_cmd started for chat {update.effective_chat.id}")
-
-    # Получаем конфигурацию для чата
-    config = get_config(update.effective_chat.id)
-
-    # Получаем текущую дату
-    current_dt = current_datetime()
-    cur_year, cur_day = current_dt.year, current_dt.timetuple().tm_yday
-
-    # Получаем список пропущенных дней
-    missed_days = get_all_missed_days(context.db_session, context.game.id, cur_year, cur_day)
-
-    # Рассчитываем эффективное количество дней и максимальное количество голосов
-    effective_missed_days, max_votes = calculate_voting_params(len(missed_days), update.effective_chat.id)
-
-    # Ограничиваем список пропущенных дней до effective_missed_days
-    missed_days = missed_days[:effective_missed_days]
-    missed_count = effective_missed_days
-
-    # Получаем веса игроков (количество побед в году)
-    player_weights = get_player_weights(context.db_session, context.game.id, cur_year)
-
-    # Определяем всех лидеров года (игроки с максимальным количеством побед)
-    year_leaders = get_year_leaders(player_weights)
-
-    # Проверяем, что пропущено меньше max_missed_days_for_final_voting дней (пропускаем для тестового чата)
-    if not is_test_chat(update.effective_chat.id):
-        if effective_missed_days >= config.constants.max_missed_days_for_final_voting:
-            await update.effective_chat.send_message(
-                FINAL_VOTING_ERROR_TOO_MANY.format(
-                    count=effective_missed_days,
-                    max_days=config.constants.max_missed_days_for_final_voting
-                ),
-                parse_mode="MarkdownV2"
-            )
-            logger.warning(f"Too many missed days for final voting: {effective_missed_days}")
-            return
-
-    # Проверяем, что сейчас 29 или 30 декабря (пропускаем для тестового чата)
-    # TODO: избавиться от дублирования логики
-    if not is_test_chat(update.effective_chat.id):
-        if not (current_dt.month == 12 and current_dt.day in [29, 30]):
-            if len(player_weights) > 0:
-                # Формируем информационное сообщение с правилами
-                rules_message = format_voting_rules_message(
-                    player_weights,
-                    effective_missed_days,
-                    max_votes,
-                    excluded_leaders=year_leaders
-                )
-
-                await update.effective_chat.send_message(
-                    rules_message,
-                    parse_mode="MarkdownV2"
-                )
-                logger.info(f"Showed voting rules for chat {update.effective_chat.id} on {current_dt.date()}")
-            else:
-                # Если нет игр в году, показываем стандартную ошибку о дате
-                await update.effective_chat.send_message(
-                    FINAL_VOTING_ERROR_DATE,
-                    parse_mode="MarkdownV2"
-                )
-                logger.warning(f"Attempt to start final voting on wrong date: {current_dt.date()}")
-            return
-
-    # Проверяем, что голосование ещё не запущено
-    existing_voting = context.db_session.query(FinalVoting).filter_by(
-        game_id=context.game.id,
-        year=cur_year
+    query = update.callback_query
+    chats = get_enabled_chats()
+    if not update.effective_chat or (chats and update.effective_chat.id not in chats):
+        await query.answer("Эта кнопка недоступна в этом чате.", show_alert=True)
+        return
+    game_id, year, day = map(int, query.data.split('_')[1:])
+    context.game = context.db_session.query(Game).filter_by(
+        id=game_id, chat_id=update.effective_chat.id,
     ).one_or_none()
-
-    if existing_voting is not None:
-        await update.effective_chat.send_message(
-            FINAL_VOTING_ERROR_ALREADY_EXISTS,
-            parse_mode="MarkdownV2"
-        )
-        logger.warning(f"Final voting already exists for game {context.game.id}, year {cur_year}")
+    if context.game is None:
+        await query.answer("Эта кнопка из другого чата.", show_alert=True)
         return
 
-    if len(player_weights) == 0:
-        await update.effective_chat.send_message(
-            "❌ *Ошибка\\!* В этом году ещё не было ни одного розыгрыша\\. Финальное голосование невозможно\\.",
-            parse_mode="MarkdownV2"
-        )
-        logger.warning(f"No games played in year {cur_year} for game {context.game.id}")
+    now = current_datetime()
+    config = get_config(update.effective_chat.id)
+    result = await require_current_action(query, context, config, FINAL_VOTING_SPEC, game_id, year, day, now)
+    if result is None:
         return
+    if not is_final_voting_draw(result, now):
+        await query.answer("Эта кнопка доступна только 29 декабря.", show_alert=True)
+        await _refresh_final_button(context, config, result, now)
+        return
+    await _start_final_voting(update, context, config, now, result=result)
 
-    # Создаем список ID исключенных лидеров
-    excluded_leader_ids = [leader.id for leader, _ in year_leaders]
 
-    # Исключаем деактивированных игроков из кандидатов
-    deactivated_ids = get_deactivated_player_ids(context.db_session, context.game.id)
-
-    # Создаем список кандидатов, исключая всех лидеров и деактивированных
-    candidates = [player for player, _ in player_weights if player.id not in excluded_leader_ids and player.id not in deactivated_ids]
-
-    # Создаём словарь с количеством побед для каждого игрока
-    player_wins = {player.id: wins for player, wins in player_weights}
-
-    # Подготавливаем информацию об исключенных лидерах для сохранения
-    excluded_leaders_data = [{"player_id": leader.id, "wins": wins} for leader, wins in year_leaders]
-
-    # Сначала создаём запись FinalVoting без voting_message_id
-    # Конвертируем current_dt в UTC naive для хранения в БД
-    started_at_utc = current_dt.astimezone(ZoneInfo('UTC')).replace(tzinfo=None)
-
-    final_voting = FinalVoting(
-        game_id=context.game.id,
-        year=cur_year,
-        poll_id='',  # Больше не используется для кастомного голосования
-        poll_message_id=0,  # Временное значение, будет обновлено
-        started_at=started_at_utc,
-        missed_days_count=effective_missed_days,
-        missed_days_list=json.dumps(missed_days),
-        votes_data='{}',  # Инициализируем пустым JSON объектом
-        is_results_hidden=True,  # Скрываем результаты до завершения
-        voting_message_id=None  # Будет установлено после отправки сообщения
+async def _refresh_final_button(context: GECallbackContext, config: ChatConfig, result: GameResult, now: datetime):
+    """Снять кнопку запуска и сохранить остальные доступные действия."""
+    from bot.handlers.game.result_keyboard_service import (
+        build_result_keyboard, publication_time, safe_edit_reply_markup,
     )
-    context.db_session.add(final_voting)
-    context.db_session.flush()  # Получаем ID для использования в callback_data
 
-    # Создаём клавиатуру с кнопками кандидатов, исключая всех лидеров
+    if result.reroll_message_id:
+        keyboard = build_result_keyboard(result, config, publication_time(result), now)
+        await safe_edit_reply_markup(
+            context.bot.edit_message_reply_markup, keyboard,
+            chat_id=config.chat_id, message_id=result.reroll_message_id,
+        )
+
+
+async def _start_final_voting(
+    update: Update, context: GECallbackContext, config: ChatConfig, now: datetime,
+    result: Optional[GameResult] = None,
+):
+    from bot.handlers.game.result_keyboard_service import is_final_voting_draw
+    from bot.handlers.game.voting_helpers import create_voting_keyboard, format_weights_message
+
+    session = context.db_session
+    ballot = prepare_final_ballot(session, context.game, now, config.constants)
+    if isinstance(ballot, str):
+        if result is None:
+            await update.effective_chat.send_message(ballot, parse_mode="MarkdownV2")
+        else:
+            await update.callback_query.answer("Голосование уже запущено или недоступно.", show_alert=True)
+            await _refresh_final_button(context, config, result, now)
+        return
+
+    if result is not None:
+        await update.callback_query.answer()
+    voting = FinalVoting(
+        game_id=context.game.id, year=now.year, poll_id='', poll_message_id=0,
+        started_at=as_utc(now).replace(tzinfo=None),
+        missed_days_count=len(ballot.missed_days),
+        missed_days_list=json.dumps(ballot.missed_days),
+        excluded_leaders_data=json.dumps([
+            {"player_id": player.id, "wins": wins} for player, wins in ballot.leaders
+        ]),
+    )
+    session.add(voting)
+    session.flush()
     keyboard = create_voting_keyboard(
-        candidates,
-        voting_id=final_voting.id,
-        votes_per_row=2,
-        chat_id=update.effective_chat.id,
-        player_wins=player_wins,
-        excluded_players=excluded_leader_ids
+        ballot.candidates, voting_id=voting.id, chat_id=config.chat_id,
+        player_wins={player.id: wins for player, wins in ballot.weights},
     )
+    try:
+        message = await context.bot.send_message(
+            chat_id=config.chat_id,
+            text=format_weights_message(
+                ballot.weights, len(ballot.missed_days), ballot.max_votes, excluded_leaders=ballot.leaders,
+            ),
+            parse_mode="MarkdownV2", reply_markup=keyboard,
+        )
+    except TelegramError:
+        session.rollback()
+        raise
+    voting.voting_message_id = message.message_id
+    session.commit()
+    logger.info("Started final voting: game=%s year=%s id=%s", context.game.id, now.year, voting.id)
 
-    logger.info(f"Created keyboard with {len(keyboard.inline_keyboard)} rows")
-    logger.info(f"FinalVoting ID: {final_voting.id}")
-
-    # Формируем и отправляем объединённое сообщение с информацией и кнопками голосования
-    # Включаем информацию об исключенных лидерах
-    message_text = format_weights_message(
-        player_weights,
-        missed_count,
-        max_votes,
-        excluded_leaders=year_leaders
-    )
-    voting_message = await context.bot.send_message(
-        chat_id=update.effective_chat.id,
-        text=message_text,
-        parse_mode="MarkdownV2",
-        reply_markup=keyboard
-    )
-
-    # Обновляем запись с ID сообщения голосования
-    final_voting.voting_message_id = voting_message.message_id
-
-    # Сохраняем информацию об исключенных лидерах в новое поле excluded_leaders_data
-    final_voting.excluded_leaders_data = json.dumps(excluded_leaders_data)
-    context.db_session.commit()
-
-    logger.info(f"Final voting created for game {context.game.id}, year {cur_year}, voting_message_id {voting_message.message_id}")
-    logger.info(f"Excluded leaders: {excluded_leader_ids}")
+    if result is None and (now.month, now.day) == (12, 29):
+        result = latest_draw(session, context.game.id)
+    if result is not None and is_final_voting_draw(result, now):
+        await _refresh_final_button(context, config, result, now)
 
 
 async def handle_vote_callback(update: Update, context: ECallbackContext):
@@ -1235,20 +1178,22 @@ async def handle_vote_callback(update: Update, context: ECallbackContext):
         logger.info(f"Parsed callback: voting_id={voting_id}, candidate_id={candidate_id}")
     except ValueError as e:
         logger.error(f"Failed to parse callback_data: {e}")
-        query.answer("❌ Ошибка обработки голоса")
+        await query.answer("❌ Ошибка обработки голоса")
         return
 
     # Загружаем FinalVoting по voting_id
     final_voting = context.db_session.query(FinalVoting).filter_by(
-        id=voting_id
+        id=voting_id, year=current_datetime().year,
+        game_id=select(Game.id).where(Game.chat_id == update.effective_chat.id).scalar_subquery(),
     ).one_or_none()
 
     if final_voting is None:
         logger.warning(f"FinalVoting not found for id {voting_id}")
-        query.answer("❌ Голосование не найдено")
+        await query.answer("❌ Голосование не найдено")
         return
 
-    # Проверяем, что голосование ещё активно
+    # Подведение итогов и последние нажатия сериализуются на одной записи голосования.
+    context.db_session.refresh(final_voting, with_for_update=True)
     if final_voting.ended_at is not None:
         logger.info(f"Voting {voting_id} already ended")
         await query.answer(VOTING_ENDED_RESPONSE)
@@ -1302,7 +1247,6 @@ async def pidorfinalstatus_cmd(update: Update, context: GECallbackContext):
     """Показать статус финального голосования"""
     from bot.handlers.game.text_static import (
         FINAL_VOTING_STATUS_NOT_STARTED,
-        FINAL_VOTING_STATUS_ACTIVE,
         FINAL_VOTING_STATUS_ACTIVE_WITH_VOTERS,
         FINAL_VOTING_STATUS_COMPLETED
     )
@@ -1331,14 +1275,7 @@ async def pidorfinalstatus_cmd(update: Update, context: GECallbackContext):
 
     # Если ended_at is None - показываем статус "активно"
     if final_voting.ended_at is None:
-        # Конвертируем started_at для отображения
-        # Проверяем, является ли started_at timezone-aware
-        if final_voting.started_at.tzinfo is None:
-            # Если naive, предполагаем что это уже Moscow time (для совместимости с тестами)
-            started_at_moscow = final_voting.started_at.replace(tzinfo=MOSCOW_TZ)
-        else:
-            # Если уже aware, конвертируем в Moscow TZ
-            started_at_moscow = final_voting.started_at.astimezone(MOSCOW_TZ)
+        started_at_moscow = as_utc(final_voting.started_at).astimezone(MOSCOW_TZ)
         # Форматируем дату для вывода
         started_str = started_at_moscow.strftime("%d\\.%m\\.%Y %H:%M МСК")
 
@@ -1372,20 +1309,13 @@ async def pidorfinalstatus_cmd(update: Update, context: GECallbackContext):
         # Fallback на старое поле winner_id
         winners_text = escape_markdown2(final_voting.winner.full_username()) if final_voting.winner else "Нет победителей"
 
-    # Конвертируем ended_at для отображения
-    # Проверяем, является ли ended_at timezone-aware
-    if final_voting.ended_at.tzinfo is None:
-        # Если naive, предполагаем что это уже Moscow time (для совместимости с тестами)
-        ended_at_moscow = final_voting.ended_at.replace(tzinfo=MOSCOW_TZ)
-    else:
-        # Если уже aware, конвертируем в Moscow TZ
-        ended_at_moscow = final_voting.ended_at.astimezone(MOSCOW_TZ)
+    ended_at_moscow = as_utc(final_voting.ended_at).astimezone(MOSCOW_TZ)
     ended_str = ended_at_moscow.strftime("%d\\.%m\\.%Y %H:%M МСК")
 
     message = FINAL_VOTING_STATUS_COMPLETED.format(
         winner=winners_text,
         ended_at=ended_str,
-        missed_days=final_voting.missed_days_count
+        missed_days=final_voting.missed_days_count if final_voting.winner_id is not None else 0
     )
     await update.effective_chat.send_message(message, parse_mode="MarkdownV2")
 
@@ -1401,9 +1331,7 @@ async def pidorfinalclose_cmd(update: Update, context: GECallbackContext):
         FINAL_VOTING_CLOSE_SUCCESS,
         FINAL_VOTING_CLOSE_ERROR_NOT_ADMIN,
         FINAL_VOTING_CLOSE_ERROR_NOT_ACTIVE,
-        FINAL_VOTING_RESULTS
     )
-    from bot.handlers.game.voting_helpers import finalize_voting, format_voting_results
 
     logger.info(f"pidorfinalclose_cmd started for chat {update.effective_chat.id}")
 
@@ -1463,104 +1391,76 @@ async def pidorfinalclose_cmd(update: Update, context: GECallbackContext):
         from datetime import timedelta
         min_voting_duration = timedelta(hours=24)
 
-        # Конвертируем started_at и current_dt для корректного сравнения
-        # Проверяем, является ли started_at timezone-aware
-        if final_voting.started_at.tzinfo is None:
-            # Если naive, предполагаем что это уже Moscow time (для совместимости с тестами)
-            started_at_moscow = final_voting.started_at.replace(tzinfo=MOSCOW_TZ)
-        else:
-            # Если уже aware, конвертируем в Moscow TZ
-            started_at_moscow = final_voting.started_at.astimezone(MOSCOW_TZ)
-
-        # Также проверяем current_dt (может быть naive в тестах)
-        if current_dt.tzinfo is None:
-            # Если naive, предполагаем что это Moscow TZ
-            current_dt_aware = current_dt.replace(tzinfo=MOSCOW_TZ)
-        else:
-            current_dt_aware = current_dt
-
-        time_since_start = current_dt_aware - started_at_moscow
-
+        time_since_start = as_utc(current_dt) - as_utc(final_voting.started_at)
         if time_since_start < min_voting_duration:
             remaining_time = min_voting_duration - time_since_start
             hours_remaining = int(remaining_time.total_seconds() // 3600)
             minutes_remaining = int((remaining_time.total_seconds() % 3600) // 60)
 
             await update.effective_chat.send_message(
-                f"❌ *Ошибка\\!* Голосование можно завершить только через 24 часа после старта\\.\n\n"
+                f"❌ *Ошибка\\!* Вручную голосование можно завершить через 24 часа после старта\\.\n\n"
                 f"Осталось: *{format_number(hours_remaining)}* ч\\. *{format_number(minutes_remaining)}* мин\\.",
                 parse_mode="MarkdownV2"
             )
             logger.warning(f"Attempt to close voting too early. Time since start: {time_since_start}")
             return
 
-    # Отправляем сообщение о начале подсчёта
-    await update.effective_chat.send_message(
-        FINAL_VOTING_CLOSE_SUCCESS,
-        parse_mode="MarkdownV2"
+    # Пока проверяли администратора, /pidor уже мог подвести итоги.
+    context.db_session.refresh(context.game, with_for_update=True)
+    context.db_session.refresh(final_voting, with_for_update=True)
+    if final_voting.ended_at is not None:
+        await update.effective_chat.send_message(FINAL_VOTING_CLOSE_ERROR_NOT_ACTIVE, parse_mode="MarkdownV2")
+        return
+    results_message = _settle_final_voting(context, final_voting, current_dt)
+    context.db_session.commit()
+    await update.effective_chat.send_message(FINAL_VOTING_CLOSE_SUCCESS, parse_mode="MarkdownV2")
+    await _announce_final_voting(
+        update, context, final_voting, results_message + "\n\n" + _final_standings(context, cur_year),
     )
 
-    # Загружаем информацию обо всех исключенных лидерах из excluded_leaders_data
-    # Проверяем, что excluded_leaders_data - это строка, а не MagicMock (для тестов)
-    if isinstance(final_voting.excluded_leaders_data, str):
-        excluded_leaders_data = json.loads(final_voting.excluded_leaders_data or '[]')
-    else:
-        # Для тестов, когда excluded_leaders_data мокается
-        excluded_leaders_data = []
-    excluded_leader_ids = [leader['player_id'] for leader in excluded_leaders_data]
-    logger.info(f"Excluded leaders from voting: {excluded_leader_ids}")
 
-    deactivated_ids = get_deactivated_player_ids(context.db_session, context.game.id)
+def _settle_final_voting(context: GECallbackContext, voting: FinalVoting, now: datetime) -> str:
+    """Распределить дни в транзакции вызывающей команды, до начисления победы за сегодня."""
+    from bot.handlers.game.text_static import FINAL_VOTING_RESULTS, FINAL_VOTING_NO_CANDIDATES
+    from bot.handlers.game.voting_helpers import (
+        create_game_results_for_winners, finalize_voting, format_voting_results,
+    )
 
-    # Вызываем функцию подсчёта результатов с передачей списка исключенных лидеров и деактивированных
-    winners, results = finalize_voting(final_voting, context, excluded_player_ids=excluded_leader_ids, deactivated_player_ids=deactivated_ids)
+    excluded = json.loads(voting.excluded_leaders_data or '[]') if isinstance(voting.excluded_leaders_data, str) else []
+    winners, results = finalize_voting(
+        voting, context, excluded_player_ids=[leader['player_id'] for leader in excluded],
+        deactivated_player_ids=get_deactivated_player_ids(context.db_session, voting.game_id),
+        now=now, auto_commit=False,
+    )
+    if not winners:
+        return FINAL_VOTING_NO_CANDIDATES
 
-    # Создаем записи GameResult для победителей
-    from bot.handlers.game.voting_helpers import create_game_results_for_winners
-    missed_days_list = json.loads(final_voting.missed_days_list)
     create_game_results_for_winners(
-        winners,
-        missed_days_list,
-        final_voting.game_id,
-        final_voting.year,
-        context.db_session,
-        winners_data=final_voting.winners_data
+        winners, json.loads(voting.missed_days_list), voting.game_id, voting.year, context.db_session,
+        winners_data=voting.winners_data, auto_commit=False,
     )
-
-    # Форматируем результаты голосования с отображением процентов
-    winners_text, voting_results_text, days_distribution_text = format_voting_results(
-        winners, results, final_voting.missed_days_count, context.db_session
+    names, scores, distribution = format_voting_results(
+        winners, results, voting.missed_days_count, context.db_session,
     )
+    return FINAL_VOTING_RESULTS.format(winners=names, voting_results=scores, days_distribution=distribution)
 
-    # Получаем итоговую статистику года
-    stmt_final = select(TGUser, func.count(GameResult.winner_id).label('count')) \
-        .join(TGUser, GameResult.winner_id == TGUser.id) \
-        .filter(GameResult.game_id == final_voting.game_id, GameResult.year == final_voting.year) \
-        .group_by(TGUser) \
-        .order_by(text('count DESC')) \
-        .limit(10)
-    final_stats = context.db_session.exec(stmt_final).all()
 
-    year_stats_list = build_player_table(final_stats)
+def _final_standings(context: GECallbackContext, year: int) -> str:
+    from bot.handlers.game.text_static import FINAL_VOTING_STANDINGS
 
-    # Формируем итоговое сообщение
-    results_message = FINAL_VOTING_RESULTS.format(
-        winners=winners_text,
-        voting_results=voting_results_text,
-        days_distribution=days_distribution_text,
-        year_stats=year_stats_list
-    )
-    logger.info(f"pidorfinalclose_cmd send message {results_message}")
+    standings = get_player_weights(context.db_session, context.game.id, year)
+    return FINAL_VOTING_STANDINGS.format(year=year, year_stats=build_player_table(standings[:10]))
 
-    # Отправляем сообщение с результатами
-    await update.effective_chat.send_message(
-        results_message,
-        parse_mode="MarkdownV2"
-    )
 
-    # Формируем строку с именами победителей для логирования
-    winners_log = ', '.join([winner.full_username() for _, winner in winners])
-    logger.info(f"Final voting manually closed for game {context.game.id}, year {cur_year}, winners: {winners_log}")
+async def _announce_final_voting(update: Update, context: GECallbackContext, voting: FinalVoting, message: str):
+    from bot.handlers.game.result_keyboard_service import safe_edit_reply_markup
+
+    if voting.voting_message_id:
+        await safe_edit_reply_markup(
+            context.bot.edit_message_reply_markup, None,
+            chat_id=update.effective_chat.id, message_id=voting.voting_message_id,
+        )
+    await update.effective_chat.send_message(message, parse_mode="MarkdownV2")
 
 
 def build_coins_table(

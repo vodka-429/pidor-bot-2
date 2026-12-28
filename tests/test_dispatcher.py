@@ -12,7 +12,7 @@ from telegram.ext import (
 from bot.command_handler import AliasCommandHandler, load_bot_username_aliases
 from bot.dispatcher import init_dispatcher
 from bot.handlers.game import credit_handlers, duel_handlers
-from bot.handlers.game.commands import current_datetime, handle_shop_transfer_amount_callback
+from bot.handlers.game.commands import current_datetime, handle_final_voting_open_callback, handle_shop_transfer_amount_callback
 from bot.handlers.game.config import ChatConfig, GameConstants
 
 
@@ -74,6 +74,7 @@ def handler_for(application, command):
 
 
 @pytest.mark.parametrize('data,expected', [
+    ('finalopen_2_2026_363', handle_final_voting_open_callback),
     ('shop_transfer_amount_2_43_456', handle_shop_transfer_amount_callback),
     ('shop_pay_2_43_456_6', handle_shop_transfer_amount_callback),
     (duel_handlers.duel_callback(456), duel_handlers.handle_shop_duel_callback),
@@ -96,7 +97,7 @@ def handler_for(application, command):
     (credit_handlers.credit_extend_confirm_callback(456, 17, 7, 4, 4, current_datetime().date()),
      credit_handlers.handle_shop_credit_extend_confirm_callback),
 ])
-def test_shop_buttons_route_to_their_handler(application, data, expected):
+def test_game_buttons_route_to_their_handler(application, data, expected):
     query = CallbackQuery(id='1', from_user=User(id=456, first_name='Player', is_bot=False),
                           chat_instance='chat', data=data)
     update = Update(1, callback_query=query)

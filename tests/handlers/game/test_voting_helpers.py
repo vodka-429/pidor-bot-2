@@ -2391,7 +2391,8 @@ def test_format_voting_rules_message(sample_players):
     assert "Чарли Браун \\(2 победы\\)" in result
     assert "❌ Алиса Смит НЕ УЧАСТВУЕТ \\(лидер года\\)" in result  # excluded leader
     assert "Максимум *1*" in result  # max votes info
-    assert "24 часа" in result  # duration info
+    assert "до следующего розыгрыша" in result
+    assert "24 часа" not in result
     assert "Запустить голосование можно 29 или 30 декабря" in result  # date info
 
     # Verify proper MarkdownV2 escaping

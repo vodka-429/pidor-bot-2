@@ -57,7 +57,7 @@ async def test_full_final_voting_cycle(mock_update, mock_context, mock_game, sam
     # Step 2: Start final voting
     # Mock get_all_missed_days to return valid count
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock FinalVoting query - no existing voting
     mock_voting_query_none = MagicMock()
@@ -168,6 +168,7 @@ async def test_missed_days_and_final_voting(mock_update, mock_context, mock_game
     # Step 1: Check missed days
     missed_days = [1, 2, 3, 4, 5]
     mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     mock_context.db_session.query.return_value = mock_game_query
 
@@ -239,7 +240,7 @@ async def test_multiple_games_final_voting(mock_update, mock_context, sample_pla
 
     # Mock get_all_missed_days
     missed_days = [1, 2, 3]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Test Game 1
     mock_context.game = mock_game1
@@ -330,7 +331,7 @@ async def test_custom_voting_full_cycle(mock_update, mock_context, mock_game, sa
 
     # Step 1: Create voting
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock FinalVoting query - no existing voting
     mock_voting_query_none = MagicMock()
@@ -544,7 +545,7 @@ async def test_full_voting_cycle_with_improvements(mock_update, mock_context, mo
 
     # Step 1: Start final voting with 6 missed days (should allow 3 votes per formula)
     missed_days = [1, 2, 3, 4, 5, 6]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock FinalVoting query - no existing voting
     mock_voting_query_none = MagicMock()
@@ -762,7 +763,7 @@ async def test_final_voting_full_cycle_with_single_exclusion(mock_update, mock_c
 
     # Step 1: Start final voting with leader exclusion
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock FinalVoting query - no existing voting
     mock_voting_query_none = MagicMock()
@@ -830,7 +831,7 @@ async def test_final_voting_full_cycle_with_multiple_exclusions(mock_update, moc
 
     # Step 1: Start final voting with multiple leaders (players 1 and 2 both have 10 wins)
     missed_days = [1, 2, 3, 4, 5]
-    mocker.patch('bot.handlers.game.commands.get_all_missed_days', return_value=missed_days)
+    mocker.patch('bot.handlers.game.voting_helpers.get_all_missed_days', return_value=missed_days)
 
     # Mock FinalVoting query - no existing voting
     mock_voting_query_none = MagicMock()

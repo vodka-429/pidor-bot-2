@@ -128,6 +128,7 @@ def mock_membership_checks(request, mocker, mock_context):
         side_effect=lambda db, game_id: mock_context.game.players if mock_context.game else [],
     )
     mocker.patch('bot.handlers.game.commands.get_deactivated_player_ids', return_value=set())
+    mocker.patch('bot.handlers.game.voting_helpers.get_deactivated_player_ids', return_value=set())
 
 
 @pytest.fixture(autouse=True)

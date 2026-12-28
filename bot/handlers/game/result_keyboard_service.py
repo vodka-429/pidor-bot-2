@@ -18,7 +18,10 @@ from bot.app.models import GameResult
 from bot.handlers.game.config import GameConstants
 from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc, latest_draw, lock_game
 from bot.handlers.game.roulette_service import can_open_table, roulette_deadline
-from bot.handlers.game.text_static import GIVE_COINS_BUTTON_TEXT, ROULETTE_OPEN_BUTTON, get_reroll_messages
+from bot.handlers.game.text_static import (
+    FINAL_VOTING_OPEN_BUTTON, GIVE_COINS_BUTTON_TEXT, ROULETTE_OPEN_BUTTON, get_reroll_messages,
+)
+from bot.handlers.game.voting_helpers import FinalBallot, prepare_final_ballot
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +88,38 @@ ROULETTE_OPEN_SPEC = ResultButtonSpec(
     row=1,
 )
 
+
+def is_final_voting_draw(game_result: GameResult, now: datetime) -> bool:
+    """Кнопка запуска относится только к сегодняшнему результату 29 декабря по Москве."""
+    local = as_utc(now).astimezone(MOSCOW_TZ)
+    return (local.month, local.day) == (12, 29) and (
+        game_result.year, game_result.day
+    ) == (local.year, local.timetuple().tm_yday)
+
+
+def _final_voting_available(game_result: GameResult, constants: GameConstants, now: datetime) -> bool:
+    if not is_final_voting_draw(game_result, now):
+        return False
+    session = object_session(game_result)
+    return session is not None and isinstance(
+        prepare_final_ballot(session, game_result.game, now.astimezone(MOSCOW_TZ), constants), FinalBallot,
+    )
+
+
+FINAL_VOTING_SPEC = ResultButtonSpec(
+    kind="final_voting",
+    is_enabled=lambda constants: True,
+    ttl_minutes=lambda constants: None,
+    is_available=_final_voting_available,
+    build=lambda game_result, config: InlineKeyboardButton(
+        FINAL_VOTING_OPEN_BUTTON,
+        callback_data=f"finalopen_{game_result.game_id}_{game_result.year}_{game_result.day}",
+    ),
+    row=2,
+)
+
 # Порядок кнопок внутри ряда.
-RESULT_BUTTONS = (REROLL_SPEC, GIVE_COINS_SPEC, ROULETTE_OPEN_SPEC)
+RESULT_BUTTONS = (REROLL_SPEC, GIVE_COINS_SPEC, ROULETTE_OPEN_SPEC, FINAL_VOTING_SPEC)
 
 
 def _expires_at(
