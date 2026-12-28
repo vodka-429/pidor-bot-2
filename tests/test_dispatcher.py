@@ -11,7 +11,7 @@ from telegram.ext import (
 
 from bot.command_handler import AliasCommandHandler, load_bot_username_aliases
 from bot.dispatcher import init_dispatcher
-from bot.handlers.game import credit_handlers
+from bot.handlers.game import credit_handlers, duel_handlers
 from bot.handlers.game.commands import current_datetime, handle_shop_transfer_amount_callback
 from bot.handlers.game.config import ChatConfig, GameConstants
 
@@ -76,6 +76,13 @@ def handler_for(application, command):
 @pytest.mark.parametrize('data,expected', [
     ('shop_transfer_amount_2_43_456', handle_shop_transfer_amount_callback),
     ('shop_pay_2_43_456_6', handle_shop_transfer_amount_callback),
+    (duel_handlers.duel_callback(456), duel_handlers.handle_shop_duel_callback),
+    (duel_handlers.duel_target_callback(10, 456), duel_handlers.handle_shop_duel_target_callback),
+    ('shop_duel_x_10_20_456', duel_handlers.handle_shop_duel_stake_callback),
+    (duel_handlers.duel_stake_callback(10, 20, 60, 2027, 1, 456), duel_handlers.handle_shop_duel_stake_callback),
+    (duel_handlers.police_callback(456), duel_handlers.handle_shop_police_callback),
+    ('shop_police_ok_456', duel_handlers.handle_shop_police_confirm_callback),
+    (duel_handlers.police_confirm_callback(30, 2027, 1, 456), duel_handlers.handle_shop_police_confirm_callback),
     (credit_handlers.credit_callback(456), credit_handlers.handle_shop_credit_callback),
     (credit_handlers.credit_term_callback(7, 456), credit_handlers.handle_shop_credit_term_callback),
     (credit_handlers.credit_amount_callback(7, 50, 456), credit_handlers.handle_shop_credit_amount_callback),

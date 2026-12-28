@@ -6,7 +6,7 @@ from html import escape as html_escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 
 from bot.app.models import TGUser
-from bot.handlers.game.commands import current_datetime, ensure_game
+from bot.handlers.game.commands import current_datetime, day_to_date, ensure_game
 from bot.handlers.game.coin_service import get_balances
 from bot.handlers.game.config import get_config
 from bot.handlers.game.duel_service import (
@@ -45,10 +45,12 @@ from bot.handlers.game.text_static import (
     DUEL_SELECT_TARGET,
     JAIL_BLOCKED,
     JAIL_OFFICER_NO_DUEL,
+    POLICE_DRAW,
     POLICE_ERROR_COOLDOWN,
     police_shop_description,
     POLICE_SHOP_NAME,
     SHOP_ERROR_NOT_YOUR_SHOP,
+    SHOP_QUOTE_CHANGED,
 )
 from bot.utils import ECallbackContext
 
@@ -68,16 +70,18 @@ def duel_target_callback(target_id: int, owner_id: int) -> str:
     return f"shop_duel_t_{target_id}_{owner_id}"
 
 
-def duel_stake_callback(target_id: int, amount: int, owner_id: int) -> str:
-    return f"shop_duel_x_{target_id}_{amount}_{owner_id}"
+def duel_stake_callback(
+    target_id: int, amount: int, target_stake: int, year: int, day: int, owner_id: int,
+) -> str:
+    return f"shop_duel_x_{target_id}_{amount}_{target_stake}_{year}_{day}_{owner_id}"
 
 
 def police_callback(owner_id: int) -> str:
     return f"shop_police_{owner_id}"
 
 
-def police_confirm_callback(owner_id: int) -> str:
-    return f"shop_police_ok_{owner_id}"
+def police_confirm_callback(price: int, year: int, day: int, owner_id: int) -> str:
+    return f"shop_police_ok_{price}_{year}_{day}_{owner_id}"
 
 
 def _int_parts(callback_data: str) -> list:
@@ -102,8 +106,8 @@ def _player_label(player: TGUser) -> str:
     return label
 
 
-def _today(now) -> date:
-    return now.date()
+def _fight_date(year: int, day: int) -> str:
+    return day_to_date(year, day).strftime("%d.%m.%Y")
 
 
 def _duel_error_text(reason: str, target: TGUser = None, min_stake: int = 2) -> str:
@@ -151,7 +155,7 @@ async def handle_shop_duel_callback(update: Update, context: ECallbackContext):
     db = context.db_session
     if await _reject_blocked_challenger(query, context):
         return
-    today = _today(current_datetime())
+    today = current_datetime().date()
     fight_year, fight_day = get_duel_target_day(db, context.game.id, today, c.duel_same_day)
     police_call = get_police_call(db, context.game.id, fight_year, fight_day)
     if police_call is not None:
@@ -187,7 +191,7 @@ async def handle_shop_duel_callback(update: Update, context: ECallbackContext):
     rows = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
     rows.append([_back_button(owner_id)])
     await query.edit_message_text(
-        html_escape(DUEL_SELECT_TARGET),
+        html_escape(DUEL_SELECT_TARGET.format(date=_fight_date(fight_year, fight_day))),
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(rows),
     )
@@ -202,8 +206,12 @@ async def handle_shop_duel_target_callback(update: Update, context: ECallbackCon
     target_id, owner_id = parts[-2], parts[-1]
     if await _reject_foreign_shop(query, owner_id):
         return
-    config = get_config(update.effective_chat.id)
-    c = config.constants
+    await _show_stakes(update, context, target_id, owner_id)
+
+
+async def _show_stakes(update, context, target_id: int, owner_id: int, *, refresh=False):
+    query = update.callback_query
+    c = get_config(update.effective_chat.id).constants
     if not c.duel_enabled:
         await query.answer(DUEL_ERROR_DISABLED, show_alert=True)
         return
@@ -211,7 +219,7 @@ async def handle_shop_duel_target_callback(update: Update, context: ECallbackCon
     db = context.db_session
     if await _reject_blocked_challenger(query, context):
         return
-    today = _today(current_datetime())
+    today = current_datetime().date()
     target = db.get(TGUser, target_id)
     if target is None:
         await query.answer(DUEL_ERROR_GENERIC, show_alert=True)
@@ -250,29 +258,33 @@ async def handle_shop_duel_target_callback(update: Update, context: ECallbackCon
         return
 
     k10 = calc_leverage(challenger_wealth, target_wealth, c.duel_max_leverage)
-    buttons = [
-        InlineKeyboardButton(
-            f"{amount} против {calc_target_stake(amount, k10, target_capacity)} 🪙",
-            callback_data=duel_stake_callback(target_id, amount, owner_id),
-        )
-        for amount in stakes
-    ]
+    buttons = []
+    for amount in stakes:
+        target_stake = calc_target_stake(amount, k10, target_capacity)
+        buttons.append(InlineKeyboardButton(
+            f"{amount} против {target_stake} 🪙",
+            callback_data=duel_stake_callback(target_id, amount, target_stake, fight_year, fight_day, owner_id),
+        ))
     rows = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
     rows.append([_back_button(owner_id)])
     await query.edit_message_text(
-        html_escape(DUEL_SELECT_STAKE.format(target=target.full_username(), k=format_leverage(k10))),
+        html_escape(DUEL_SELECT_STAKE.format(
+            date=_fight_date(fight_year, fight_day), target=target.full_username(), k=format_leverage(k10),
+        )),
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(rows),
     )
-    await query.answer()
+    if refresh:
+        await query.answer(SHOP_QUOTE_CHANGED, show_alert=True)
+    else:
+        await query.answer()
 
 
 @ensure_game
 async def handle_shop_duel_stake_callback(update: Update, context: ECallbackContext):
     """Выбрана ставка: создать дуэль и объявить её в чате."""
     query = update.callback_query
-    parts = _int_parts(query.data)
-    target_id, amount, owner_id = parts[-3], parts[-2], parts[-1]
+    target_id, amount, *quote, owner_id = _int_parts(query.data)
     if await _reject_foreign_shop(query, owner_id):
         return
     config = get_config(update.effective_chat.id)
@@ -280,8 +292,11 @@ async def handle_shop_duel_stake_callback(update: Update, context: ECallbackCont
     target = db.get(TGUser, target_id)
     success, reason, duel = create_duel(
         db, context.game.id, context.tg_user.id, target_id, amount,
-        _today(current_datetime()),
+        current_datetime().date(), expected_quote=tuple(quote),
     )
+    if reason == "stale_quote":
+        await _show_stakes(update, context, target_id, owner_id, refresh=True)
+        return
     if not success:
         await query.answer(
             _duel_error_text(reason, target, config.constants.transfer_min_amount),
@@ -293,6 +308,7 @@ async def handle_shop_duel_stake_callback(update: Update, context: ECallbackCont
         DUEL_ANNOUNCEMENT.format(
             challenger=html_escape(context.tg_user.full_username()),
             target=html_escape(target.full_username() if target is not None else "?"),
+            date=_fight_date(duel.year, duel.day),
             x=duel.challenger_stake,
             kx=duel.target_stake,
         ),
@@ -308,39 +324,53 @@ async def handle_shop_police_callback(update: Update, context: ECallbackContext)
     owner_id = _int_parts(query.data)[-1]
     if await _reject_foreign_shop(query, owner_id):
         return
-    config = get_config(update.effective_chat.id)
-    c = config.constants
+    await _show_police(update, context, owner_id)
+
+
+async def _show_police(update, context, owner_id: int, *, refresh=False):
+    query = update.callback_query
+    c = get_config(update.effective_chat.id).constants
     if not c.duel_enabled:
         await query.answer(DUEL_ERROR_DISABLED, show_alert=True)
         return
+    year, day = get_duel_target_day(
+        context.db_session, context.game.id, current_datetime().date(), c.duel_same_day,
+    )
+    draw = POLICE_DRAW.format(date=_fight_date(year, day))
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton(
             f"🚔 Позвонить за {c.police_price} 🪙",
-            callback_data=police_confirm_callback(owner_id),
+            callback_data=police_confirm_callback(c.police_price, year, day, owner_id),
         )],
         [_back_button(owner_id)],
     ])
     await query.edit_message_text(
-        f"<b>{html_escape(POLICE_SHOP_NAME)}</b>\n\n{html_escape(police_shop_description(c))}",
+        f"<b>{html_escape(POLICE_SHOP_NAME)}</b>\n{draw}\n\n{html_escape(police_shop_description(c))}",
         parse_mode="HTML",
         reply_markup=keyboard,
     )
-    await query.answer()
+    if refresh:
+        await query.answer(SHOP_QUOTE_CHANGED, show_alert=True)
+    else:
+        await query.answer()
 
 
 @ensure_game
 async def handle_shop_police_confirm_callback(update: Update, context: ECallbackContext):
     """Подтверждение звонка: отменить разборки и объявить звонившего."""
     query = update.callback_query
-    owner_id = _int_parts(query.data)[-1]
+    *quote, owner_id = _int_parts(query.data)
     if await _reject_foreign_shop(query, owner_id):
         return
     config = get_config(update.effective_chat.id)
     c = config.constants
     success, reason, result, achievement = call_police(
         context.db_session, context.game.id, context.tg_user.id,
-        _today(current_datetime()),
+        current_datetime().date(), expected_quote=tuple(quote),
     )
+    if reason == "stale_quote":
+        await _show_police(update, context, owner_id, refresh=True)
+        return
     if not success:
         if reason.startswith("cooldown:"):
             cooldown_end = date.fromisoformat(reason.split(":", 1)[1])
@@ -362,6 +392,8 @@ async def handle_shop_police_confirm_callback(update: Update, context: ECallback
 
     caller_name = html_escape(context.tg_user.full_username())
     text = format_police_announcement_html(context.db_session, caller_name, result)
+    _, year, day = quote  # Сервис сверил дату и цену до списания.
+    text += "\n" + POLICE_DRAW.format(date=_fight_date(year, day))
     if achievement is not None:
         from bot.handlers.game.achievement_constants import get_achievement
         achievement_data = get_achievement(achievement.achievement_code)

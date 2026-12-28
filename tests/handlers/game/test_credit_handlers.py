@@ -534,3 +534,43 @@ async def test_legacy_confirmation_only_refreshes_terms(shop, handler, data):
     query.answer.assert_awaited_once_with(credit_handlers.SHOP_QUOTE_CHANGED, show_alert=True)
     keyboard = query.edit_message_text.await_args.kwargs["reply_markup"]
     assert data not in _callbacks(keyboard)
+
+
+@pytest.mark.asyncio
+async def test_repaying_a_loan_cannot_silently_change_the_opponents_stake(shop, mocker):
+    from bot.app.models import CoinDuel
+    from bot.handlers.game import duel_handlers as duel
+    from bot.handlers.game.credit_service import repay_credit
+
+    config = _config(duel_enabled=True)
+    mocker.patch.object(duel, "get_config", return_value=config)
+    mocker.patch.object(duel, "current_datetime", credit_handlers.current_datetime)
+    mocker.patch("bot.handlers.game.duel_service.get_config_by_game_id", return_value=config)
+    target = TGUser(tg_id=OWNER + 1, first_name="Opponent")
+    session, game_id = shop.session, shop.game.id
+    session.add(target)
+    session.flush()
+    session.add(GamePlayer(game_id=game_id, user_id=target.id, is_active=True))
+    session.add(PidorCoinTransaction(
+        game_id=game_id, user_id=target.id, amount=300, year=credit_handlers._today().year, reason="seed",
+    ))
+    session.commit()
+    await _take_offer(shop)
+
+    def twenty(query):
+        rows = query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
+        return next(button for row in rows for button in row if button.text.startswith("20 "))
+
+    screen = await _press(duel.handle_shop_duel_target_callback, shop, duel.duel_target_callback(target.id, OWNER))
+    old = twenty(screen)
+    assert old.text == "20 против 40 🪙"
+    assert repay_credit(session, game_id, shop.user.id, credit_handlers._today())[0]
+    refreshed = await _press(duel.handle_shop_duel_stake_callback, shop, old.callback_data)
+    assert session.exec(select(CoinDuel)).first() is None
+    assert (_wallet(shop), get_balance(session, game_id, target.id)) == (95, 300)
+    refreshed.answer.assert_awaited_once_with(credit_handlers.SHOP_QUOTE_CHANGED, show_alert=True)
+    new = twenty(refreshed)
+    assert new.text == "20 против 60 🪙"
+    await _press(duel.handle_shop_duel_stake_callback, shop, new.callback_data)
+    assert (_wallet(shop), get_balance(session, game_id, target.id)) == (75, 240)
+    assert session.exec(select(CoinDuel)).one().target_stake == 60

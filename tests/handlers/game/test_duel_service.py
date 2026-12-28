@@ -631,3 +631,73 @@ def test_police_achievement_once_and_no_coins(duel_session, duel_env):
         select(PidorCoinTransaction).where(PidorCoinTransaction.user_id == caller.id)
     ).all()]
     assert "achievement_police_caller" not in reasons
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,change", [
+    ("duel", "legacy"), ("duel", "midnight"), ("duel", "draw"),
+    ("police", "legacy"), ("police", "midnight"), ("police", "draw"), ("police", "price"),
+])
+async def test_confirmations_preserve_the_draw_and_price(duel_session, duel_env, mocker, kind, change):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot.handlers.game import duel_handlers as ui
+    from bot.handlers.game.text_static import SHOP_QUOTE_CHANGED
+
+    db, game, players = duel_session
+    caller, target = players[2:4]
+    duel_env.constants.achievements_enabled = False
+    duel_env.constants.duel_same_day = change == "draw"
+    mocker.patch.object(ui, "get_config", return_value=duel_env)
+    end_of_year = TODAY.replace(month=12, day=31)
+    clock = mocker.patch.object(ui, "current_datetime", return_value=datetime.combine(end_of_year, datetime.max.time()))
+    context = SimpleNamespace(db_session=db, game=game, tg_user=caller)
+
+    async def press(handler, data):
+        query = SimpleNamespace(
+            from_user=SimpleNamespace(id=caller.tg_id), data=data, answer=AsyncMock(), edit_message_text=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=game.chat_id))
+        await handler.__wrapped__(update, context)
+        return query
+
+    def button(query):
+        return query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+
+    if kind == "duel":
+        screen = await press(ui.handle_shop_duel_target_callback, ui.duel_target_callback(target.id, caller.tg_id))
+        confirm = ui.handle_shop_duel_stake_callback
+        legacy = f"shop_duel_x_{target.id}_2_{caller.tg_id}"
+    else:
+        screen = await press(ui.handle_shop_police_callback, ui.police_callback(caller.tg_id))
+        confirm = ui.handle_shop_police_confirm_callback
+        legacy = f"shop_police_ok_{caller.tg_id}"
+    scheduled = end_of_year if change == "draw" else end_of_year + timedelta(days=1)
+    old = legacy if change == "legacy" else button(screen).callback_data
+    if change == "midnight":
+        clock.return_value += timedelta(seconds=1)
+    elif change == "draw":
+        db.add(GameResult(game_id=game.id, winner_id=caller.id, year=scheduled.year, day=scheduled.timetuple().tm_yday))
+        db.commit()
+    elif change == "price":
+        duel_env.constants.police_price += 1
+    refreshed = await press(confirm, old)
+    assert db.exec(select(CoinDuel)).first() is None and db.exec(select(PoliceCall)).first() is None
+    assert [get_balance(db, game.id, p.id) for p in (caller, target)] == SEED[2:4]
+    refreshed.answer.assert_awaited_once_with(SHOP_QUOTE_CHANGED, show_alert=True)
+    assert f"{scheduled:%d.%m.%Y}" in screen.edit_message_text.await_args.args[0]
+    if change in ("draw", "midnight"):
+        scheduled += timedelta(days=1)
+    assert f"{scheduled:%d.%m.%Y}" in refreshed.edit_message_text.await_args.args[0]
+    new = button(refreshed)
+    assert new.callback_data != old
+    if kind == "police":
+        assert str(duel_env.constants.police_price) in new.text
+    result = await press(confirm, new.callback_data)
+    row = db.exec(select(CoinDuel if kind == "duel" else PoliceCall)).one()
+    assert (row.year, row.day) == (scheduled.year, scheduled.timetuple().tm_yday)
+    assert f"{scheduled:%d.%m.%Y}" in result.edit_message_text.await_args.args[0]
+    cost = row.challenger_stake if kind == "duel" else duel_env.constants.police_price
+    assert get_balance(db, game.id, caller.id) == SEED[2] - cost

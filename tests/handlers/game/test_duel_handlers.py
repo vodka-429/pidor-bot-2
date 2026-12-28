@@ -1,5 +1,4 @@
 """Tests for «Раз на раз» and police Telegram handlers."""
-import re
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,31 +25,20 @@ from bot.handlers.game.text_static import (
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
 
-BIG_TG_ID = 9_999_999_999_999
+BIG_TG_ID = 2 ** 52 - 1
 BIG_DB_ID = 2_147_483_647
-
-DISPATCHER_PATTERNS = {
-    "duel": r'^shop_duel_\d+$',
-    "target": r'^shop_duel_t_\d+_\d+$',
-    "stake": r'^shop_duel_x_\d+_\d+_\d+$',
-    "police": r'^shop_police_\d+$',
-    "police_ok": r'^shop_police_ok_\d+$',
-}
 
 
 @pytest.mark.unit
-def test_callback_data_fits_telegram_limit_and_matches_only_own_pattern():
-    data = {
-        "duel": duel_callback(BIG_TG_ID),
-        "target": duel_target_callback(BIG_DB_ID, BIG_TG_ID),
-        "stake": duel_stake_callback(BIG_DB_ID, 20, BIG_TG_ID),
-        "police": police_callback(BIG_TG_ID),
-        "police_ok": police_confirm_callback(BIG_TG_ID),
-    }
-    for kind, value in data.items():
-        assert len(value.encode("utf-8")) <= 64, value
-        matching = [name for name, pattern in DISPATCHER_PATTERNS.items() if re.match(pattern, value)]
-        assert matching == [kind], (value, matching)
+def test_callback_data_fits_telegram_limit():
+    callbacks = [
+        duel_callback(BIG_TG_ID),
+        duel_target_callback(BIG_DB_ID, BIG_TG_ID),
+        duel_stake_callback(BIG_DB_ID, 20, 60, 9999, 365, BIG_TG_ID),
+        police_callback(BIG_TG_ID),
+        police_confirm_callback(30, 9999, 365, BIG_TG_ID),
+    ]
+    assert all(len(data.encode()) <= 64 for data in callbacks)
 
 
 def _game_query(mock_context, game):
@@ -114,7 +102,7 @@ async def test_target_menu_marks_players_busy_for_selected_draw(
     )
     query.edit_message_text.assert_awaited_once()
     text = query.edit_message_text.await_args.args[0]
-    assert text == DUEL_SELECT_TARGET
+    assert text == DUEL_SELECT_TARGET.format(date="31.12.2026" if same_day else "01.01.2027")
     rows = query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
     assert len(rows) == 2
     for button, (player, balance) in zip(rows[0], targets):
@@ -246,7 +234,7 @@ async def test_police_cooldown_error_shows_date(mock_update, mock_context, mock_
 async def test_police_success_announces_caller(mock_update, mock_context, mock_game):
     _game_query(mock_context, mock_game)
     mock_update.callback_query = MagicMock()
-    mock_update.callback_query.data = "shop_police_ok_100"
+    mock_update.callback_query.data = police_confirm_callback(30, 2027, 1, 100)
     mock_update.callback_query.from_user.id = 100
     mock_update.callback_query.answer = AsyncMock()
     mock_update.callback_query.edit_message_text = AsyncMock()
@@ -260,5 +248,6 @@ async def test_police_success_announces_caller(mock_update, mock_context, mock_g
     text = mock_update.callback_query.edit_message_text.call_args[0][0]
     assert text == (
         "🚔 <b>@testuser вызвал ментов!</b>\n"
-        "За гаражами патруль - все ближайшие разборки отменены, ставки возвращены."
+        "За гаражами патруль. Разборки отменены, ставки возвращены.\n"
+        "📅 Разборки на 01.01.2027."
     )
