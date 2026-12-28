@@ -9,12 +9,17 @@ from sqlmodel import select
 from bot.app.models import GameResult, TGUser, UserAchievement
 from bot.handlers.game.achievement_service import check_and_award_achievements
 from bot.handlers.game.coin_service import add_coins, compute_redistribution_swap
-from bot.handlers.game.shop_service import spend_coins, can_afford
+from bot.handlers.game.shop_service import spend_coins, can_afford, get_days_in_year
 from bot.handlers.game.config import get_config_by_game_id
 from bot.handlers.game.selection_service import SelectionResult
 
 # Получаем логгер для этого модуля
 logger = logging.getLogger(__name__)
+
+
+def is_reroll_day(year: int, day: int) -> bool:
+    """31 декабря и дополнительный розыгрыш года окончательны, даже после полуночи."""
+    return 1 <= day < get_days_in_year(year)
 
 
 def can_reroll(db_session, game_id: int, year: int, day: int) -> bool:
@@ -30,6 +35,8 @@ def can_reroll(db_session, game_id: int, year: int, day: int) -> bool:
     Returns:
         True если перевыбор доступен, False иначе
     """
+    if not is_reroll_day(year, day):
+        return False
     stmt = select(GameResult).where(
         GameResult.game_id == game_id,
         GameResult.year == year,
@@ -106,6 +113,8 @@ def execute_reroll(
     """
     if not players:
         raise ValueError("Players list cannot be empty")
+    if not is_reroll_day(year, day):
+        raise ValueError("Rerolls are disabled for December 31 and the year-end tie-break")
 
     # Получаем конфигурацию для чата
     config = get_config_by_game_id(db_session, game_id)

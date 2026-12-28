@@ -422,6 +422,7 @@ def get_reroll_messages(config) -> dict:
         # Строка награды нового победителя; при самопидоре заменяется на self_pidor_coins_line
         'new_winner_coins_line': "<code>🎉 {new_winner_name}: +{amount} пидор-койн(ов)</code>",
         'self_pidor_coins_line': "<code>🎉 Сам себе пидор! +{amount} пидор-койн(ов)</code>",
+        'error_year_end': "🏆 Результат за 31 декабря окончательный. Перевыборы недоступны.",
         'error_already_used': "❌ Перевыбор уже использован сегодня",
         'error_insufficient_funds': f"❌ Недостаточно койнов! Баланс: {{balance}} 💰",
         'success_notification': "🔄 Перевыбор запущен!"
@@ -629,6 +630,7 @@ def get_rules_message(config) -> str:
 • Стоимость: {c.reroll_price} койнов
 • Можно использовать один раз в день
 • Таймаут кнопки: {c.reroll_timeout_minutes} минут
+• За 31 декабря перевыборов нет
 
 💸 *Переводы \\(/pidorshop → Перевод\\):*
 • Минимальная сумма: {c.transfer_min_amount} 🪙

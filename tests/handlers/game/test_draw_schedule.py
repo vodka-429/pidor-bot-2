@@ -1096,3 +1096,76 @@ async def test_no_tiebreaker_on_repeat_with_single_leader(year_end):
     assert not env.session.exec(select(PidorCoinTransaction).where(
         PidorCoinTransaction.reason == 'tiebreaker_win',
     )).all()
+
+
+@pytest.mark.parametrize("year", [2026, 2028])
+async def test_last_draw_has_no_paid_reroll_even_after_midnight(year_end, year):
+    from bot.handlers.game.coin_service import add_coins
+    from bot.handlers.game.commands import handle_reroll_callback
+    from bot.handlers.game.reroll_service import can_reroll, execute_reroll
+    from bot.handlers.game.result_keyboard_service import build_result_keyboard
+
+    env = year_end
+    cfg = env.config.constants
+    cfg.reroll_enabled = cfg.give_coins_enabled = cfg.roulette_enabled = True
+    when = env.clock.return_value.replace(year=year, day=31, minute=59)
+    env.clock.return_value = when
+    day = when.timetuple().tm_yday
+    env.session.add(GameResult(game_id=env.game.id, winner_id=env.players[1].id, year=year, day=day - 1))
+    add_coins(env.session, env.game.id, env.players[0].id, 100, year, 'test')
+    msg = SimpleNamespace(message_id=605, date=when)
+    env.chat.send_message.return_value = msg
+    await pidor_cmd(env.update, env.context)
+    markup = next(call.kwargs['reply_markup'] for call in env.chat.send_message.await_args_list
+                  if 'reply_markup' in call.kwargs)
+    assert [b.callback_data.split('_')[0] for row in markup.inline_keyboard for b in row] == ['givecoins', 'rlopen']
+    regular, extra = env.session.exec(select(GameResult).where(
+        GameResult.day >= day,
+    ).order_by(GameResult.day)).all()
+    assert not regular.reroll_available and not extra.reroll_available
+    assert extra.day == day + 1 and extra.created_at is None
+    ids = regular.winner_id, extra.winner_id
+    transactions = env.session.exec(select(PidorCoinTransaction.id)).all()
+
+    # Имитируем старую запись с активным флагом и кнопку, нажатую в первые минуты января.
+    regular.reroll_available = True
+    env.session.commit()
+    env.clock.return_value = when + timedelta(minutes=2)
+    assert not can_reroll(env.session, env.game.id, year, day)
+    keyboard = build_result_keyboard(regular, env.config, when, env.clock.return_value)
+    assert [b.callback_data.split('_')[0] for row in keyboard.inline_keyboard for b in row] == ['givecoins', 'rlopen']
+    env.update.callback_query = query = SimpleNamespace(
+        data=f'reroll_{env.game.id}_{year}_{day}', message=msg,
+        from_user=SimpleNamespace(id=env.context.tg_user.tg_id), answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+    )
+    await handle_reroll_callback(env.update, env.context)
+    assert '31 декабря' in query.answer.await_args.args[0]
+    query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=keyboard)
+    with pytest.raises(ValueError, match='December 31'):
+        execute_reroll(env.session, env.game.id, year, day, env.players[0].id, env.players,
+                       env.clock.return_value.date())
+    assert (regular.winner_id, extra.winner_id) == ids
+    assert env.session.exec(select(PidorCoinTransaction.id)).all() == transactions
+    env.choose.assert_called_once()
+
+
+@pytest.mark.parametrize('month,day', [(12, 30), (1, 1)])
+async def test_paid_reroll_uses_draw_date_across_midnight(year_end, month, day):
+    from bot.handlers.game.commands import handle_reroll_callback
+    from bot.handlers.game.reroll_service import can_reroll
+
+    env = year_end
+    env.clock.return_value = env.clock.return_value.replace(year=2028, month=month, day=day, minute=59)
+    year, ordinal = _reroll_env(env, 1, today_winner_idx=0)
+    assert can_reroll(env.session, env.game.id, year, ordinal)
+    env.update.callback_query = SimpleNamespace(
+        data=f'reroll_{env.game.id}_{year}_{ordinal}', message=env.chat.send_message.return_value,
+        from_user=SimpleNamespace(id=env.context.tg_user.tg_id), answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+    )
+    env.update.callback_query.message.date = env.clock.return_value
+    env.clock.return_value += timedelta(minutes=2)
+    env.choose.return_value.winner = env.players[1]
+    await handle_reroll_callback(env.update, env.context)
+    result = env.session.exec(select(GameResult)).one()
+    assert result.winner_id == env.players[1].id and not result.reroll_available
+    assert env.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == 'reroll')).one()

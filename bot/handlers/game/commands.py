@@ -110,7 +110,7 @@ def settle_tiebreaker(context: GECallbackContext, year: int, config: ChatConfig)
     # Дополнительная победа не открывает новый раунд казино.
     context.game.results.append(GameResult(
         game_id=context.game.id, year=year, day=get_days_in_year(year) + 1,
-        winner=winner, created_at=null(),
+        winner=winner, created_at=null(), reroll_available=False,
     ))
     add_coins(
         session, context.game.id, winner.id, config.constants.coins_per_win, year,
@@ -424,7 +424,9 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         # Сбрасываем двойной шанс у победителя (если был активен)
         reset_double_chance(context.db_session, context.game.id, winner.id, current_date)
 
-        context.game.results.append(GameResult(game_id=context.game.id, year=cur_year, day=cur_day, winner=winner))
+        context.game.results.append(GameResult(
+            game_id=context.game.id, year=cur_year, day=cur_day, winner=winner, reroll_available=not last_day,
+        ))
 
         if is_self_pidor:
             # Начислить специальные койны с множителем
@@ -2446,7 +2448,7 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
 @ensure_game
 async def handle_reroll_callback(update: Update, context: GECallbackContext):
     """Обработчик нажатия кнопки перевыбора."""
-    from bot.handlers.game.reroll_service import execute_reroll, reroll_winner_reward
+    from bot.handlers.game.reroll_service import execute_reroll, is_reroll_day, reroll_winner_reward
     from bot.handlers.game.result_keyboard_service import (
         REROLL_SPEC, build_result_keyboard, load_game_result, publication_time, require_current_action,
         safe_edit_reply_markup,
@@ -2491,8 +2493,14 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
         await query.answer("❌ Ошибка обработки запроса")
         return
 
-    result = await require_current_action(query, context, config, REROLL_SPEC, game_id, year, day, current_datetime())
+    now = current_datetime()
+    result = await require_current_action(query, context, config, REROLL_SPEC, game_id, year, day, now)
     if result is None:
+        return
+    if not is_reroll_day(year, day):
+        await query.answer(reroll_msgs['error_year_end'], show_alert=True)
+        keyboard = build_result_keyboard(result, config, publication_time(result, query.message.date), now)
+        await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
         return
     if not result.reroll_available:
         await query.answer(reroll_msgs['error_already_used'], show_alert=True)
