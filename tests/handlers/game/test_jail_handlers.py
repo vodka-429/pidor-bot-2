@@ -120,6 +120,48 @@ def test_callback_formats():
 
 
 @pytest.mark.asyncio
+async def test_arrest_after_selecting_opponent_blocks_old_buttons_until_bail(jail, mocker):
+    officer, challenger, target = jail.players
+    jail.config.constants.duel_enabled = True
+    mocker.patch.object(duel_handlers, "get_config", return_value=jail.config)
+    mocker.patch.object(duel_handlers, "current_datetime", return_value=NOW)
+    mocker.patch("bot.handlers.game.duel_service.get_config_by_game_id", return_value=jail.config)
+    jail.session.add(PidorCoinTransaction(
+        game_id=jail.game.id, user_id=target.id, amount=100, year=NOW.year, reason="seed",
+    ))
+    jail.session.commit()
+    select_target = duel_handlers.handle_shop_duel_target_callback
+    pay = duel_handlers.handle_shop_duel_stake_callback
+    data = duel_handlers.duel_target_callback(target.id, challenger.tg_id)
+    query, _ = await _press(select_target, jail, data, challenger)
+    assert "ставки вернут обоим" in query.edit_message_text.await_args.args[0]
+    quote = _callbacks(query.edit_message_text.await_args.kwargs["reply_markup"])[0]
+    assert quote.startswith("shop_duel_x_")
+
+    sentence = JailSentence(
+        game_id=jail.game.id, user_id=target.id, officer_id=officer.id, reason="admin",
+        jailed_on=NOW.date(), expires_at=FAR,
+    )
+    jail.session.add(sentence)
+    jail.session.commit()
+    menu, _ = await _press(
+        duel_handlers.handle_shop_duel_callback, jail, duel_handlers.duel_callback(challenger.tg_id), challenger,
+    )
+    button = menu.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.callback_data == data and button.text.startswith("🔒")
+    for handler, old_button in [(select_target, data), (pay, quote)]:
+        rejected, _ = await _press(handler, jail, old_button, challenger)
+        assert "сидит" in rejected.answer.await_args.args[0]
+        assert rejected.answer.await_args.kwargs["show_alert"]
+        rejected.edit_message_text.assert_not_awaited()
+    assert not jail.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == "duel_stake")).all()
+
+    assert jail_service.pay_bail(jail.session, jail.game.id, sentence.id, officer.id, NOW.year)[0]
+    accepted, _ = await _press(pay, jail, quote, challenger)
+    assert "вызывает" in accepted.edit_message_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("index", [0, 1])
 async def test_shop_explains_the_duel_restriction_only_to_the_officer(jail, mocker, index):
     jail.config.constants.duel_enabled = True
@@ -268,6 +310,7 @@ def test_prisoner_view_replaces_shop(jail):
 @pytest.mark.parametrize("admin", [False, True])
 async def test_arrest_explains_year_end_draw_to_chat_and_prisoner(jail, mocker, admin):
     officer, player, _ = jail.players
+    jail.config.constants.duel_enabled = True
     now = datetime(2026, 12, 30, 18, tzinfo=MOSCOW_TZ)
     jail_handlers.current_datetime.return_value = now
     mocker.patch.object(jail_service, "datetime").utcnow.return_value = as_utc(now).replace(tzinfo=None)
@@ -288,6 +331,7 @@ async def test_arrest_explains_year_end_draw_to_chat_and_prisoner(jail, mocker, 
     )
     for text in (send.await_args.args[0], view):
         assert "31 декабря играют все" in text and "Двойные шансы действуют" in text
+        assert "дуэл" in text.lower() and "ставки" in text.lower()
         assert "покупки и казино закрыты" in text.lower()
         assert "победителя выбирают среди них" not in text
 
@@ -436,6 +480,41 @@ async def test_draw_excludes_prisoner_and_releases_him(draw, mocker):
     assert [p.id for p in select_winner.call_args.args[2]] == [draw.players[0].id, draw.players[2].id]
     assert draw.session.exec(select(JailSentence)).one().release_reason == "served"
     assert "отсидел" in draw.send_result.call_args.args[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_day", [False, True])
+async def test_draw_refunds_pending_duel_before_releasing_prisoner(draw, mocker, last_day):
+    draw.setup(3)
+    _, prisoner, target = draw.players
+    draw.config.constants.duel_enabled = True
+    when = NOW.replace(month=12, day=31) if last_day else NOW
+    yesterday = when - timedelta(days=1)
+    mocker.patch.object(commands, "current_datetime", return_value=when)
+    mocker.patch.object(jail_service, "datetime", wraps=datetime).utcnow.return_value = when
+    sentence = draw.session.exec(select(JailSentence)).one()
+    sentence.jailed_on = yesterday.date()
+    sentence.expires_at = when + timedelta(hours=1)
+    duel = CoinDuel(
+        game_id=draw.game.id, challenger_id=prisoner.id, target_id=target.id,
+        created_year=yesterday.year, created_day=yesterday.timetuple().tm_yday,
+        year=when.year, day=when.timetuple().tm_yday, challenger_stake=20, target_stake=60,
+    )
+    draw.session.add(duel)
+    draw.session.commit()
+    choose = mocker.patch(
+        "bot.handlers.game.selection_service.select_winner_with_effects",
+        return_value=_selection(prisoner if last_day else target),
+    )
+    await draw.run()
+    assert (prisoner in choose.call_args.args[2]) == last_day
+    assert duel.status == "cancelled" and sentence.release_reason == "served"
+    text = draw.send_result.await_args.args[2]
+    assert text.lower().index("ставки вернули") < text.index("отсидел")
+    await draw.run()
+    choose.assert_called_once()
+    refunds = draw.session.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == "duel_refund")).all()
+    assert sorted(tx.amount for tx in refunds) == [20, 60]
 
 
 @pytest.mark.asyncio

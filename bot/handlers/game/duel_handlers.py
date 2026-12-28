@@ -26,8 +26,10 @@ from bot.handlers.game.duel_service import (
     get_player_duel,
     get_police_call,
     get_stake_options,
+    get_target_block,
     get_target_capacity,
 )
+from bot.handlers.game.jail_service import get_jailed_user_ids
 from bot.handlers.game.membership_service import get_active_players
 from bot.handlers.game.shop_helpers import format_date_readable
 from bot.handlers.game.text_static import (
@@ -40,10 +42,12 @@ from bot.handlers.game.text_static import (
     DUEL_ERROR_POLICE_CALLED,
     DUEL_ERROR_POLICE_ON_DUTY,
     DUEL_ERROR_TARGET_BUSY,
+    DUEL_ERROR_TARGET_JAILED,
     DUEL_ERROR_TARGET_NOT_RICHER,
     DUEL_SELECT_STAKE,
     DUEL_SELECT_TARGET,
     JAIL_BLOCKED,
+    JAIL_DUEL_RULE,
     JAIL_OFFICER_NO_DUEL,
     POLICE_DRAW,
     POLICE_ERROR_COOLDOWN,
@@ -119,6 +123,7 @@ def _duel_error_text(reason: str, target: TGUser = None, min_stake: int = 2) -> 
         "already_challenged": DUEL_ERROR_ALREADY_CHALLENGED,
         "already_in_duel": DUEL_ERROR_ALREADY_IN_DUEL,
         "target_busy": DUEL_ERROR_TARGET_BUSY.format(target=target_name),
+        "target_jailed": DUEL_ERROR_TARGET_JAILED.format(target=target_name),
         "target_not_richer": DUEL_ERROR_TARGET_NOT_RICHER,
         "insufficient_funds": f"❌ Недостаточно койнов. Минимум {min_stake} 🪙.",
         "invalid_stake": DUEL_ERROR_GENERIC,
@@ -180,10 +185,11 @@ async def handle_shop_duel_callback(update: Update, context: ECallbackContext):
         await query.answer(DUEL_ERROR_NO_TARGETS, show_alert=True)
         return
 
-    busy_player_ids = get_duel_player_ids(db, context.game.id, fight_year, fight_day)
+    locked_ids = get_duel_player_ids(db, context.game.id, fight_year, fight_day)
+    locked_ids.update(get_jailed_user_ids(db, context.game.id))
     buttons = [
         InlineKeyboardButton(
-            f"{'🔒 ' if player.id in busy_player_ids else ''}{_player_label(player)} · {balance} 🪙",
+            f"{'🔒 ' if player.id in locked_ids else ''}{_player_label(player)} · {balance} 🪙",
             callback_data=duel_target_callback(player.id, owner_id),
         )
         for player, balance in targets
@@ -228,8 +234,9 @@ async def _show_stakes(update, context, target_id: int, owner_id: int, *, refres
     if get_player_duel(db, context.game.id, context.tg_user.id, fight_year, fight_day) is not None:
         await query.answer(DUEL_ERROR_ALREADY_IN_DUEL, show_alert=True)
         return
-    if get_player_duel(db, context.game.id, target_id, fight_year, fight_day) is not None:
-        await query.answer(_duel_error_text("target_busy", target), show_alert=True)
+    target_block = get_target_block(db, context.game.id, target_id, fight_year, fight_day)
+    if target_block is not None:
+        await query.answer(_duel_error_text(target_block, target), show_alert=True)
         return
 
     wealths = get_duel_wealths(
@@ -267,10 +274,13 @@ async def _show_stakes(update, context, target_id: int, owner_id: int, *, refres
         ))
     rows = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
     rows.append([_back_button(owner_id)])
+    text = DUEL_SELECT_STAKE.format(
+        date=_fight_date(fight_year, fight_day), target=target.full_username(), k=format_leverage(k10),
+    )
+    if c.jail_enabled:
+        text += f"\n{JAIL_DUEL_RULE}"
     await query.edit_message_text(
-        html_escape(DUEL_SELECT_STAKE.format(
-            date=_fight_date(fight_year, fight_day), target=target.full_username(), k=format_leverage(k10),
-        )),
+        html_escape(text),
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(rows),
     )

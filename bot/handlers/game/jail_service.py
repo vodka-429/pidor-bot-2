@@ -3,7 +3,7 @@
 
 Раз в неделю участковым становится самый активный игрок чата. Между основными розыгрышами
 он может посадить одного зачинщика дуэли или должника с просрочкой. До конца ближайшего розыгрыша
-закрыты покупки и казино. 31 декабря арест не исключает игрока из розыгрыша.
+закрыты покупки, казино и дуэли. 31 декабря арест не исключает игрока из розыгрыша дня.
 За арестованного по дуэли другой игрок может внести залог.
 
 Админ чата может посадить до нескольких игроков разом (админский арест), не чаще раза за
@@ -142,6 +142,11 @@ def get_active_sentences(
     return [s for s in _open_sentences(db_session, game_id) if s.expires_at > now_utc]
 
 
+def get_jailed_user_ids(db_session, game_id: int, now_utc: Optional[datetime] = None) -> Set[int]:
+    """Все, кто сейчас сидит, независимо от допуска к розыгрышу дня."""
+    return {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
+
+
 def _is_december_31(year: int, day: int) -> bool:
     return day == get_days_in_year(year)
 
@@ -154,7 +159,7 @@ def split_draw_players(
     Все активные игроки участвуют 31 декабря либо когда все сидят.
     """
     now_utc = now_utc or datetime.utcnow()
-    jailed = {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
+    jailed = get_jailed_user_ids(db_session, game_id, now_utc)
     jailed_ids = {player.id for player in players if player.id in jailed}
     today = _msk_date(now_utc)
     if _is_december_31(today.year, today.timetuple().tm_yday):
@@ -215,7 +220,7 @@ def get_reroll_excluded_ids(
             JailSentence.skipped_day == day,
         )
     ).all()
-    return set(skipped) | {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
+    return set(skipped) | get_jailed_user_ids(db_session, game_id, now_utc)
 
 
 def next_draw_date(db_session, game_id: int, today: date) -> date:
@@ -249,7 +254,7 @@ def get_jail_candidates(
     c = _constants(db_session, game_id)
     if not c.jail_enabled:
         return []
-    jailed = {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
+    jailed = get_jailed_user_ids(db_session, game_id, now_utc)
     officer = get_officer(db_session, game_id, now_utc)
     if officer is not None:
         jailed.add(officer.user_id)
@@ -415,7 +420,7 @@ def get_admin_targets(
     db_session, game_id: int, now_utc: Optional[datetime] = None
 ) -> List[TGUser]:
     """Кого можно посадить админским арестом: активные и не сидящие, по алфавиту."""
-    jailed = {s.user_id for s in get_active_sentences(db_session, game_id, now_utc)}
+    jailed = get_jailed_user_ids(db_session, game_id, now_utc)
     players = db_session.exec(
         select(TGUser)
         .join(GamePlayer, GamePlayer.user_id == TGUser.id)

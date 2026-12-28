@@ -21,7 +21,7 @@ from bot.app.models import (
     UserAchievement,
 )
 from bot.handlers.game.cbr_service import calculate_commission_amount
-from bot.handlers.game import coin_service
+from bot.handlers.game import coin_service, jail_service
 from bot.handlers.game.coin_service import add_coins, get_balances, get_open_deposit_amounts
 from bot.handlers.game.config import GameConstants, get_config_by_game_id
 from bot.handlers.game.deposit_service import (
@@ -37,6 +37,7 @@ from bot.handlers.game.shop_service import (
 )
 from bot.handlers.game.text_static import (
     DEPOSIT_COLLECTED_LINE,
+    DUEL_JAIL_REFUND_LINE,
     DUEL_RESULT_HEADER,
     DUEL_RESULT_LINE,
     DUEL_TIE_LINE,
@@ -283,7 +284,6 @@ def get_stake_options(challenger_balance: int, min_stake: int, max_stake: int) -
 
 def get_challenger_block(db_session, game_id: int, user_id: int) -> Optional[str]:
     """Проверка роли вызывающего для всех экранов и самой покупки."""
-    from bot.handlers.game import jail_service
     from bot.handlers.game.credit_service import get_action_block
 
     block = get_action_block(db_session, game_id, user_id, "overdue")
@@ -292,6 +292,15 @@ def get_challenger_block(db_session, game_id: int, user_id: int) -> Optional[str
     officer = jail_service.get_officer(db_session, game_id)
     if officer is not None and officer.user_id == user_id:
         return "officer"
+    return None
+
+
+def get_target_block(db_session, game_id: int, target_id: int, year: int, day: int) -> Optional[str]:
+    """Проверить соперника при выборе ставки и повторно при оплате."""
+    if jail_service.get_active_sentence(db_session, game_id, target_id) is not None:
+        return "target_jailed"
+    if get_player_duel(db_session, game_id, target_id, year, day) is not None:
+        return "target_busy"
     return None
 
 
@@ -315,7 +324,7 @@ def create_duel(
     Returns:
         (success, reason, duel). Коды ошибок: feature_disabled, not_registered,
         police_on_duty, police_called, already_challenged, already_in_duel, target_busy, target_not_richer,
-        invalid_stake, insufficient_funds, credit_overdue, jailed, officer, stale_quote.
+        invalid_stake, insufficient_funds, credit_overdue, jailed, target_jailed, officer, stale_quote.
     """
     config = get_config_by_game_id(db_session, game_id)
     c = config.constants
@@ -341,8 +350,9 @@ def create_duel(
         return False, "already_challenged", None
     if get_player_duel(db_session, game_id, challenger_id, fight_year, fight_day) is not None:
         return False, "already_in_duel", None
-    if get_player_duel(db_session, game_id, target_id, fight_year, fight_day) is not None:
-        return False, "target_busy", None
+    target_block = get_target_block(db_session, game_id, target_id, fight_year, fight_day)
+    if target_block is not None:
+        return False, target_block, None
 
     created_year = current_date.year
     wealths = get_duel_wealths(db_session, game_id, [challenger_id, target_id], challenger_id)
@@ -423,7 +433,7 @@ def calc_duel_settlement(duel: CoinDuel, winner_id: int, collected: int) -> Tupl
 
 def resolve_duels_for_day(db_session, game_id: int, year: int, day: int, pay_year: int) -> List[CoinDuel]:
     """
-    Разыграть все ожидающие дуэли дня. Без коммита — коммитит розыгрыш.
+    Вернуть ставки за дуэли с арестованными, остальные разыграть. Коммитит розыгрыш.
 
     Победитель забирает свою ставку и выигрыш за вычетом комиссии с выигрыша, комиссия уходит в банк чата.
     Блокирует строку Game, как create_duel и call_police, чтобы менты или новая
@@ -434,9 +444,21 @@ def resolve_duels_for_day(db_session, game_id: int, year: int, day: int, pay_yea
     if not duels:
         return []
 
-    bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
+    # Под той же блокировкой, что и залог. Сроки заканчиваются только после разборок.
+    jailed = jail_service.get_jailed_user_ids(db_session, game_id)
     now = datetime.utcnow()
+    cancelled, fights = [], []
     for duel in duels:
+        if duel.challenger_id in jailed or duel.target_id in jailed:
+            cancelled.append(duel)
+        else:
+            fights.append(duel)
+    _refund_duels(db_session, cancelled, now)
+    if not fights:
+        return duels
+
+    bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
+    for duel in fights:
         challenger_roll, target_roll = roll_die(), roll_die()
         ties = 0
         while challenger_roll == target_roll:
@@ -481,9 +503,11 @@ def _user_name(user: Optional[TGUser]) -> str:
 
 
 def format_duel_result_html(duel: CoinDuel, challenger: TGUser, target: TGUser) -> str:
-    """HTML-строка результата одной дуэли (без общего заголовка)."""
+    """Итог дуэли на розыгрыше. Отменённые ранее ментами сюда не попадают."""
     challenger_name = _user_name(challenger)
     target_name = _user_name(target)
+    if duel.status == DUEL_STATUS_CANCELLED:
+        return DUEL_JAIL_REFUND_LINE.format(challenger=challenger_name, target=target_name)
     if duel.winner_id == duel.challenger_id:
         winner_name, loser_name = challenger_name, target_name
         winner_roll, loser_roll = duel.challenger_roll, duel.target_roll

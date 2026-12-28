@@ -30,6 +30,7 @@ from bot.handlers.game.text_static import (
     JAIL_BAIL_BUTTON,
     JAIL_BAIL_DONE,
     JAIL_DRAW_RULE,
+    JAIL_DUEL_RULE,
     JAIL_ERROR_ADMIN_COOLDOWN,
     JAIL_ERROR_ADMIN_LIMIT,
     JAIL_ERROR_DISABLED,
@@ -178,18 +179,20 @@ def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, to
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
-def _draw_rule(db, sentence) -> str:
+def _draw_rule(db, sentence, constants) -> str:
     """Учесть и пропуск 30-го, и посадку после последнего розыгрыша года."""
     today = current_datetime().date()
     last_day = today.replace(month=12, day=31)
-    if as_utc(sentence.expires_at).astimezone(MOSCOW_TZ).date() < last_day:
-        return JAIL_DRAW_RULE
-    upcoming = jail_service.next_draw_date(db, sentence.game_id, today)
-    if upcoming == last_day:
-        return JAIL_YEAR_END_RULE
-    if upcoming < last_day:
-        return f"{JAIL_DRAW_RULE}\n{JAIL_YEAR_END_RULE}"
-    return JAIL_DRAW_RULE
+    rule = JAIL_DRAW_RULE
+    if as_utc(sentence.expires_at).astimezone(MOSCOW_TZ).date() >= last_day:
+        upcoming = jail_service.next_draw_date(db, sentence.game_id, today)
+        if upcoming == last_day:
+            rule = JAIL_YEAR_END_RULE
+        elif upcoming < last_day:
+            rule += f"\n{JAIL_YEAR_END_RULE}"
+    if constants.duel_enabled:
+        rule += f"\n{JAIL_DUEL_RULE}"
+    return rule
 
 
 def build_prisoner_view(
@@ -210,7 +213,7 @@ def build_prisoner_view(
         buttons.append((CREDIT_SHOP_DEBT_BUTTON.format(left=debt), "credit"))
     text = JAIL_PRISONER_VIEW.format(
         reason=JAIL_REASON_TEXT[sentence.reason],
-        draw_rule=_draw_rule(db, sentence),
+        draw_rule=_draw_rule(db, sentence, constants),
         until=f"{until:%d.%m %H:%M}",
         balance=balance,
         credit_info=credit_info,
@@ -287,7 +290,7 @@ async def handle_jail_put_callback(update: Update, context: ECallbackContext):
         officer=html_escape(context.tg_user.full_username()),
         target=html_escape(jail_service.get_user_name(db, target_id)),
         reason=JAIL_REASON_TEXT[sentence.reason],
-        draw_rule=_draw_rule(db, sentence),
+        draw_rule=_draw_rule(db, sentence, constants),
     )
     keyboard = None
     if sentence.reason == JAIL_REASON_CREDIT:
@@ -595,7 +598,7 @@ async def handle_jail_admin_confirm_callback(update: Update, context: ECallbackC
     text = JAIL_ADMIN_ANNOUNCEMENT.format(
         admin=html_escape(context.tg_user.full_username()),
         names=", ".join(html_escape(name) for _, name in targets),
-        draw_rule=_draw_rule(db, sentences[0]),
+        draw_rule=_draw_rule(db, sentences[0], constants),
         price=price,
     )
     keyboard = InlineKeyboardMarkup([
