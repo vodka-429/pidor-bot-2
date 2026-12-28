@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from html import escape as html_escape
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from sqlalchemy import func, or_
 from sqlmodel import select
@@ -240,10 +240,9 @@ def get_credit_options(db_session, game_id: int, user_id: int) -> Tuple[List[int
 
 
 def _is_active_player(db_session, game_id: int, user_id: int) -> bool:
-    link = db_session.exec(
-        select(GamePlayer).where(GamePlayer.game_id == game_id, GamePlayer.user_id == user_id)
-    ).first()
-    return link is not None and link.is_active
+    return bool(db_session.exec(
+        select(GamePlayer.is_active).where(GamePlayer.game_id == game_id, GamePlayer.user_id == user_id)
+    ).first())
 
 
 def _lock_game(db_session, game_id: int) -> None:
@@ -257,6 +256,26 @@ def _locked_bank(db_session, game_id: int):
     return bank
 
 
+class CreditOffer(NamedTuple):
+    """Условия выдачи. Последний кредит защищает от повтора после погашения."""
+    rate_bp: int
+    interest: int
+    due_ordinal: int
+    last_id: int
+
+
+def get_credit_offer(
+    db_session, game_id: int, user_id: int, amount: int, term_days: int, today: date, rate_bp: int,
+) -> CreditOffer:
+    last_id = db_session.exec(
+        select(func.max(CoinCredit.id)).where(CoinCredit.game_id == game_id, CoinCredit.user_id == user_id)
+    ).one()
+    return CreditOffer(
+        rate_bp, calc_credit_interest(amount, rate_bp, term_days),
+        (today + timedelta(days=term_days)).toordinal(), last_id or 0,
+    )
+
+
 def open_credit(
     db_session,
     game_id: int,
@@ -264,26 +283,27 @@ def open_credit(
     amount: int,
     term_days: int,
     today: date,
+    *,
+    expected_quote: Optional[Tuple[int, ...]] = None,
 ) -> Tuple[bool, str, Optional[CoinCredit]]:
     """
     Выдать кредит из банка чата.
 
     Returns:
         (success, reason, credit). Коды ошибок: feature_disabled, invalid_term,
-        not_registered, jailed, already_open, invalid_amount, limit_exceeded, bank_limit.
+        not_registered, jailed, already_open, invalid_amount, limit_exceeded, bank_limit, stale_quote.
     """
     c = get_config_by_game_id(db_session, game_id).constants
     if not c.credit_enabled:
         return False, "feature_disabled", None
     if term_days <= 0 or term_days not in c.credit_terms:
         return False, "invalid_term", None
-    if not _is_active_player(db_session, game_id, user_id):
-        return False, "not_registered", None
-
     # Ставку берём до блокировки: это HTTP-запрос.
     rate_bp = rate_to_bp(get_key_rate())
 
     _lock_game(db_session, game_id)
+    if not _is_active_player(db_session, game_id, user_id):
+        return False, "not_registered", None
     if get_action_block(db_session, game_id, user_id, "overdue") == "jailed":
         return False, "jailed", None
     previous = _open_credit_row(db_session, game_id, user_id)
@@ -293,6 +313,9 @@ def open_credit(
         db_session.flush()  # Освободить уникальный индекс до выдачи нового кредита.
     if amount <= 0 or amount not in c.credit_amounts or amount > c.credit_max_amount:
         return False, "invalid_amount", None
+    offer = get_credit_offer(db_session, game_id, user_id, amount, term_days, today, rate_bp)
+    if expected_quote is not None and expected_quote != offer:
+        return False, "stale_quote", None
     if amount > get_earned_30d(db_session, game_id, user_id):
         return False, "limit_exceeded", None
     bank = _locked_bank(db_session, game_id)
@@ -309,9 +332,9 @@ def open_credit(
         rate_bp=rate_bp,
         term_days=term_days,
         principal=amount,
-        interest=calc_credit_interest(amount, rate_bp, term_days),
+        interest=offer.interest,
         opened_date=today,
-        due_on=today + timedelta(days=term_days),
+        due_on=date.fromordinal(offer.due_ordinal),
         status=CREDIT_STATUS_OPEN,
     )
     db_session.add(credit)
@@ -376,18 +399,23 @@ def repay_credit(
     game_id: int,
     user_id: int,
     today: date,
+    *,
+    expected_quote: Optional[Tuple[int, ...]] = None,
 ) -> Tuple[bool, str, Optional[CoinCredit], int]:
     """
     Погасить кредит из кошелька: весь долг или сколько хватает. Проценты - целиком и при
     досрочном погашении. Работает при выключенном флаге.
 
     Returns:
-        (success, reason, credit, paid). Коды: no_credit, insufficient_funds, repaid, partial.
+        (success, reason, credit, paid). Коды: no_credit, insufficient_funds, stale_quote, repaid, partial.
     """
     credit = _locked_credit(db_session, game_id, user_id)
     if credit is None:
         return False, "no_credit", None, 0
-    paid = min(max(get_balance(db_session, game_id, user_id), 0), get_debt_left(credit))
+    left = get_debt_left(credit)
+    paid = min(max(get_balance(db_session, game_id, user_id), 0), left)
+    if expected_quote is not None and expected_quote != (credit.id, left, paid):
+        return False, "stale_quote", credit, 0
     if paid <= 0:
         return False, "insufficient_funds", credit, 0
     _apply_payment(db_session, credit, paid, today.year)
@@ -438,6 +466,8 @@ def extend_credit(
     game_id: int,
     user_id: int,
     today: date,
+    *,
+    expected_quote: Optional[Tuple[int, ...]] = None,
 ) -> Tuple[bool, str, Optional[CoinCredit], int]:
     """
     Продлить кредит один раз до наступления срока: накопленные проценты платятся сразу,
@@ -445,16 +475,18 @@ def extend_credit(
 
     Returns:
         (success, reason, credit, paid). Коды: no_credit, not_registered, overdue,
-        already_extended, too_late, only_interest, insufficient_funds.
+        already_extended, too_late, only_interest, insufficient_funds, stale_quote.
     """
-    if not _is_active_player(db_session, game_id, user_id):
-        return False, "not_registered", None, 0
     days = get_config_by_game_id(db_session, game_id).constants.credit_extension_days
     credit = _locked_credit(db_session, game_id, user_id)
+    if not _is_active_player(db_session, game_id, user_id):
+        return False, "not_registered", None, 0
     reason = check_extension(credit, today)
     if reason != "success":
         return False, reason, credit, 0
     pay_now, added, due_on = get_extension_terms(credit, days, today)
+    if expected_quote is not None and expected_quote != (credit.id, days, pay_now, added, due_on.toordinal()):
+        return False, "stale_quote", credit, 0
     if pay_now > get_balance(db_session, game_id, user_id):
         return False, "insufficient_funds", credit, 0
     if pay_now > 0:
@@ -506,6 +538,17 @@ def _locked_in_duels(db_session, credit: CoinCredit, today: date, arrested: set)
     return locked
 
 
+def sync_credit_activity(db_session, credit: CoinCredit, active: bool, today: date) -> None:
+    """Учитываем только дни между зафиксированным выходом и возвратом игрока."""
+    if not active and credit.frozen_on is None:
+        credit.frozen_on = today
+        db_session.add(credit)
+    elif active and credit.frozen_on is not None:
+        credit.due_on = get_due_on(credit, today)
+        credit.frozen_on = None
+        db_session.add(credit)
+
+
 def _settle_one(
     db_session, credit: CoinCredit, today: date, pay_year: int, penalty_percent: int
 ) -> List[CreditEvent]:
@@ -513,15 +556,11 @@ def _settle_one(
     if _close_if_paid(db_session, credit):
         _release_from_jail(db_session, credit.game_id, credit.user_id)
         return []
-    if not _is_active_player(db_session, credit.game_id, credit.user_id):
-        if credit.frozen_on is None:
-            credit.frozen_on = today
-            db_session.add(credit)
+    # Сверка на розыгрыше также покрывает старые записи о выбывших игроках.
+    active = _is_active_player(db_session, credit.game_id, credit.user_id)
+    sync_credit_activity(db_session, credit, active, today)
+    if not active:
         return []
-    if credit.frozen_on is not None:
-        credit.due_on += today - credit.frozen_on
-        credit.frozen_on = None
-        db_session.add(credit)
 
     overdue = credit.overdue_since is not None
     if not overdue and today < credit.due_on:

@@ -213,10 +213,10 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_shop_credit_callback, pattern=r'^shop_credit_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_term_callback, pattern=r'^shop_credit_t_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_amount_callback, pattern=r'^shop_credit_a_\d+_\d+_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_credit_take_callback, pattern=r'^shop_credit_x_\d+_\d+_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_credit_repay_callback, pattern=r'^shop_credit_r_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_take_callback, pattern=r'^shop_credit_x_\d+_\d+_(?:\d+_\d+_\d+_\d+_)?\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_repay_callback, pattern=r'^shop_credit_r_(?:\d+_\d+_\d+_)?\d+$'))
     application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_callback, pattern=r'^shop_credit_e_\d+$'))
-    application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_confirm_callback, pattern=r'^shop_credit_e_ok_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_shop_credit_extend_confirm_callback, pattern=r'^shop_credit_e_ok_(?:\d+_\d+_\d+_\d+_\d+_)?\d+$'))
 
     application.add_handler(CallbackQueryHandler(handle_shop_jail_callback, pattern=r'^shop_jail_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_jail_put_callback, pattern=r'^jail_put_\d+_(duel|credit)_\d+$'))

@@ -1,6 +1,6 @@
 """Telegram handlers for coin credits («Кредит» в /pidorshop)."""
 import logging
-from datetime import date, timedelta
+from datetime import date
 from html import escape as html_escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -10,11 +10,13 @@ from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.config import get_config
 from bot.handlers.game.credit_service import (
+    CreditOffer,
     calc_credit_interest,
     check_extension,
     extend_credit,
     get_action_block,
     get_credit_options,
+    get_credit_offer,
     get_debt_left,
     get_due_on,
     get_extension_terms,
@@ -55,6 +57,7 @@ from bot.handlers.game.text_static import (
     CREDIT_VIEW,
     CREDIT_VIEW_OVERDUE,
     JAIL_BLOCKED,
+    SHOP_QUOTE_CHANGED,
     SHOP_ERROR_NOT_YOUR_SHOP,
 )
 from bot.utils import ECallbackContext
@@ -74,20 +77,25 @@ def credit_amount_callback(term_days: int, amount: int, owner_id: int) -> str:
     return f"shop_credit_a_{term_days}_{amount}_{owner_id}"
 
 
-def credit_take_callback(term_days: int, amount: int, owner_id: int) -> str:
-    return f"shop_credit_x_{term_days}_{amount}_{owner_id}"
+def credit_take_callback(term_days: int, amount: int, owner_id: int, offer: CreditOffer) -> str:
+    return (
+        f"shop_credit_x_{term_days}_{amount}_{offer.rate_bp}_{offer.interest}_"
+        f"{offer.due_ordinal}_{offer.last_id}_{owner_id}"
+    )
 
 
-def credit_repay_callback(owner_id: int) -> str:
-    return f"shop_credit_r_{owner_id}"
+def credit_repay_callback(owner_id: int, credit_id: int, left: int, payable: int) -> str:
+    return f"shop_credit_r_{credit_id}_{left}_{payable}_{owner_id}"
 
 
 def credit_extend_callback(owner_id: int) -> str:
     return f"shop_credit_e_{owner_id}"
 
 
-def credit_extend_confirm_callback(owner_id: int) -> str:
-    return f"shop_credit_e_ok_{owner_id}"
+def credit_extend_confirm_callback(
+    owner_id: int, credit_id: int, days: int, pay_now: int, added: int, due_on: date,
+) -> str:
+    return f"shop_credit_e_ok_{credit_id}_{days}_{pay_now}_{added}_{due_on.toordinal()}_{owner_id}"
 
 
 def _int_parts(callback_data: str) -> list:
@@ -152,7 +160,8 @@ def build_credit_view(db, credit, today: date, owner_id: int, extension_days: in
     payable = min(max(wallet, 0), left)
     if payable > 0:
         rows.append([InlineKeyboardButton(
-            CREDIT_REPAY_BUTTON.format(amount=payable), callback_data=credit_repay_callback(owner_id),
+            CREDIT_REPAY_BUTTON.format(amount=payable),
+            callback_data=credit_repay_callback(owner_id, credit.id, left, payable),
         )])
     if check_extension(credit, today) == "success":
         rows.append([InlineKeyboardButton(
@@ -268,10 +277,17 @@ async def handle_shop_credit_amount_callback(update: Update, context: ECallbackC
     if await _check_new_credit(update, context, term) is None:
         return
 
-    interest = calc_credit_interest(amount, rate_to_bp(get_key_rate()), term)
+    await _show_offer(update, context, term, amount, owner_id)
+
+
+async def _show_offer(update, context, term, amount, owner_id, *, refresh=False):
+    query = update.callback_query
+    offer = get_credit_offer(
+        context.db_session, context.game.id, context.tg_user.id, amount, term, _today(), rate_to_bp(get_key_rate()),
+    )
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton(
-            CREDIT_CONFIRM_BUTTON, callback_data=credit_take_callback(term, amount, owner_id),
+            CREDIT_CONFIRM_BUTTON, callback_data=credit_take_callback(term, amount, owner_id, offer),
         )],
         [_back_button(owner_id)],
     ])
@@ -279,27 +295,34 @@ async def handle_shop_credit_amount_callback(update: Update, context: ECallbackC
         CREDIT_CONFIRM.format(
             amount=amount,
             term=term,
-            total=amount + interest,
-            interest=interest,
-            due=html_escape(_readable(_today() + timedelta(days=term))),
+            total=amount + offer.interest,
+            interest=offer.interest,
+            due=html_escape(_readable(date.fromordinal(offer.due_ordinal))),
         ),
         parse_mode="HTML",
         reply_markup=keyboard,
     )
-    await query.answer()
+    if refresh:
+        await query.answer(SHOP_QUOTE_CHANGED, show_alert=True)
+    else:
+        await query.answer()
 
 
 @ensure_game
 async def handle_shop_credit_take_callback(update: Update, context: ECallbackContext):
     """Подтверждение: выдать кредит."""
     query = update.callback_query
-    parts = _int_parts(query.data)
-    term, amount, owner_id = parts[-3], parts[-2], parts[-1]
+    # Старые кнопки дают пустой quote. Это всегда запрос нового расчёта.
+    term, amount, *quote, owner_id = _int_parts(query.data)
     if await _reject_foreign_shop(query, owner_id):
         return
     success, reason, credit = open_credit(
         context.db_session, context.game.id, context.tg_user.id, amount, term, _today(),
+        expected_quote=tuple(quote),
     )
+    if reason == "stale_quote":
+        await _show_offer(update, context, term, amount, owner_id, refresh=True)
+        return
     if not success:
         await query.answer(_error_text(reason), show_alert=True)
         return
@@ -315,16 +338,27 @@ async def handle_shop_credit_take_callback(update: Update, context: ECallbackCon
     await query.answer("💸 Кредит выдан!")
 
 
+async def _refresh_current_credit(update, context, credit, owner_id):
+    """Старое подтверждение могло относиться к другому кредиту."""
+    days = get_config(update.effective_chat.id).constants.credit_extension_days
+    text, keyboard = build_credit_view(context.db_session, credit, _today(), owner_id, days)
+    await update.callback_query.answer(SHOP_QUOTE_CHANGED, show_alert=True)
+    await update.callback_query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+
+
 @ensure_game
 async def handle_shop_credit_repay_callback(update: Update, context: ECallbackContext):
     """Кнопка «Погасить»: списать долг (или сколько есть) и сразу снять плашку."""
     query = update.callback_query
-    owner_id = _int_parts(query.data)[-1]
+    *quote, owner_id = _int_parts(query.data)
     if await _reject_foreign_shop(query, owner_id):
         return
     success, reason, credit, paid = repay_credit(
-        context.db_session, context.game.id, context.tg_user.id, _today(),
+        context.db_session, context.game.id, context.tg_user.id, _today(), expected_quote=tuple(quote),
     )
+    if reason == "stale_quote":
+        await _refresh_current_credit(update, context, credit, owner_id)
+        return
     if not success:
         await query.answer(_error_text(reason), show_alert=True)
         return
@@ -358,7 +392,8 @@ async def handle_shop_credit_extend_callback(update: Update, context: ECallbackC
     pay_now, added, due_on = get_extension_terms(credit, days, _today())
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton(
-            CREDIT_EXTEND_CONFIRM_BUTTON, callback_data=credit_extend_confirm_callback(owner_id),
+            CREDIT_EXTEND_CONFIRM_BUTTON,
+            callback_data=credit_extend_confirm_callback(owner_id, credit.id, days, pay_now, added, due_on),
         )],
         [_back_button(owner_id)],
     ])
@@ -376,12 +411,15 @@ async def handle_shop_credit_extend_callback(update: Update, context: ECallbackC
 async def handle_shop_credit_extend_confirm_callback(update: Update, context: ECallbackContext):
     """Подтверждение продления."""
     query = update.callback_query
-    owner_id = _int_parts(query.data)[-1]
+    *quote, owner_id = _int_parts(query.data)
     if await _reject_foreign_shop(query, owner_id):
         return
     success, reason, credit, paid = extend_credit(
-        context.db_session, context.game.id, context.tg_user.id, _today(),
+        context.db_session, context.game.id, context.tg_user.id, _today(), expected_quote=tuple(quote),
     )
+    if reason == "stale_quote":
+        await _refresh_current_credit(update, context, credit, owner_id)
+        return
     if not success:
         await query.answer(_error_text(reason), show_alert=True)
         return

@@ -49,6 +49,7 @@ from bot.handlers.game.credit_service import (
 from bot.handlers.game.deposit_service import open_deposit
 from bot.handlers.game.duel_service import create_duel, get_duel_targets, get_duel_wealths
 from bot.handlers.game.economy_pilot_service import execute_coin_rain
+from bot.handlers.game.membership_service import deactivate_player, reactivate_player
 from bot.handlers.game.reroll_service import execute_reroll
 from bot.handlers.game.roulette_service import open_table, place_bet
 from bot.handlers.game.shop_service import process_purchase
@@ -452,6 +453,34 @@ def test_arrested_deposit_gives_one_grace(credit_session, env):
     assert deposit.status == "open"
 
     assert [e.kind for e in _settle(session, game, TODAY + timedelta(days=2))] == [EVENT_OVERDUE]
+
+
+@pytest.mark.parametrize("draw_while_away", [False, True])
+def test_credit_pause_follows_recorded_membership_even_between_draws(credit_session, env, mocker, draw_while_away):
+    session, game, players = credit_session
+    player = players[0]
+    loan = _take(session, game, player)
+    original_due = loan.due_on
+    left = TODAY + timedelta(days=2)
+    returned = original_due + timedelta(days=1)
+    clock = mocker.patch("bot.handlers.game.commands.current_datetime")
+    clock.return_value = datetime.combine(left, datetime.min.time())
+    deactivate_player(session, game.id, player.id)
+    assert loan.frozen_on == left
+    clock.return_value += timedelta(days=1)
+    deactivate_player(session, game.id, player.id)
+    if draw_while_away:
+        assert _settle(session, game, original_due) == []
+    assert loan.frozen_on == left
+    clock.return_value = datetime.combine(returned, datetime.min.time())
+    reactivate_player(session, game.id, player.id)
+    clock.return_value += timedelta(days=1)
+    reactivate_player(session, game.id, player.id)
+    assert loan.frozen_on is None
+    assert loan.due_on == original_due + (returned - left)
+    assert _settle(session, game, returned + timedelta(days=1)) == []
+    assert get_debt_left(loan) == 55
+    assert [event.kind for event in _settle(session, game, loan.due_on)] == [EVENT_REPAID]
 
 
 def test_absent_player_is_frozen(credit_session, env):
