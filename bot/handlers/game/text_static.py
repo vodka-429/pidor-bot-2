@@ -686,7 +686,7 @@ DUEL_ANNOUNCEMENT = (
     "{target}, денег уже нет - они в общаке."
 )
 DUEL_RESULT_HEADER = "🥊 <b>Раз на раз за гаражами:</b>"
-DUEL_JAIL_REFUND_LINE = "🔒 {challenger} и {target} — бой отменён из-за ареста. Ставки вернули обоим."
+DUEL_JAIL_REFUND_LINE = "🔒 {challenger} и {target} - бой отменён из-за ареста. Ставки вернули обоим."
 DUEL_RESULT_LINE = (
     "{winner} 🎲{winner_roll} дал пизды {loser} 🎲{loser_roll} "
     "и уходит с {pot} 💰 (−{fee} в банк)"
