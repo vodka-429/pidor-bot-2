@@ -277,3 +277,18 @@ async def test_discovery_handles_missing_active_usernames(application, caplog):
     assert handler.check_update(command_update(application, '/pidorshop@PidorVodkaBot'))
     assert not handler.check_update(command_update(application, '/pidorshop@PidorVodkaGay'))
     assert 'no active bot usernames' in caplog.text
+
+
+@pytest.mark.parametrize("reason", ["duel", "credit"])
+def test_new_and_legacy_arrest_buttons_route_to_the_officer_handler(application, reason):
+    from bot.handlers.game import jail_handlers
+
+    for data in (
+        f"jail_put_20_{reason}_456",
+        jail_handlers.jail_put_callback(20, reason, 13, 2027, 1, 456),
+    ):
+        query = CallbackQuery(id="1", from_user=User(id=456, first_name="Player", is_bot=False),
+                              chat_instance="chat", data=data)
+        update = Update(1, callback_query=query)
+        matches = [h.callback for h in application.handlers[0] if h.check_update(update)]
+        assert matches == [jail_handlers.handle_jail_put_callback]

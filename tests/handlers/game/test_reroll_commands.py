@@ -104,7 +104,7 @@ async def test_disabled_reroll_callback_is_handled_without_service_call(
         constants=GameConstants(reroll_enabled=False),
     )
     mocker.patch("bot.handlers.game.config.get_config", return_value=config)
-    can_reroll = mocker.patch("bot.handlers.game.reroll_service.can_reroll")
+    latest = mocker.patch("bot.handlers.game.result_keyboard_service.latest_draw")
     execute_reroll = mocker.patch("bot.handlers.game.reroll_service.execute_reroll")
 
     await handle_reroll_callback(mock_update, mock_context)
@@ -113,7 +113,7 @@ async def test_disabled_reroll_callback_is_handled_without_service_call(
         "❌ Перевыборы отключены в этом чате",
         show_alert=True,
     )
-    can_reroll.assert_not_called()
+    latest.assert_not_called()
     execute_reroll.assert_not_called()
 
 
@@ -151,7 +151,10 @@ async def _run_reroll_callback(mock_update, mock_context, mock_game, mocker, awa
                                 year=2026, day=254, reroll_available=False),
     )
     mocker.patch("bot.handlers.game.config.get_config", return_value=config)
-    mocker.patch("bot.handlers.game.reroll_service.can_reroll", return_value=True)
+    mocker.patch(
+        "bot.handlers.game.result_keyboard_service.latest_draw",
+        return_value=GameResult(game_id=1, winner_id=5, year=2026, day=254, reroll_available=True),
+    )
     mocker.patch("bot.handlers.game.shop_service.can_afford", return_value=True)
     mocker.patch("bot.handlers.game.commands.get_active_players", return_value=[])
     mocker.patch("bot.handlers.game.economy_pilot_service.get_custom_victory_message", return_value=None)

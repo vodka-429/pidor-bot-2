@@ -12,9 +12,9 @@ from bot.app.models import RouletteTable, TGUser
 from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.config import get_config
 from bot.handlers.game.result_keyboard_service import (
-    LAST_RESULT_MESSAGE,
     build_result_keyboard,
     load_game_result,
+    publication_time,
     safe_edit_reply_markup,
 )
 from bot.handlers.game.roulette_service import (
@@ -231,15 +231,7 @@ async def _refresh_result_after_open(context, config, table, query=None) -> None
         result = load_game_result(context.db_session, table.game_id, table.opened_year, table.opened_day)
         if result is None or (query is None and not result.reroll_message_id):
             return
-        # У объявления о перевыборах своя дата. Она не продлевает выдачу койнов.
-        last_message = (getattr(context, "chat_data", None) or {}).get(LAST_RESULT_MESSAGE)
-        if last_message and last_message[0] == result.id:
-            sent_at = last_message[1]
-        elif query is not None and result.reroll_available:
-            sent_at = query.message.date
-        else:
-            # После перезапуска дата исходного сообщения может быть недоступна.
-            sent_at = result.created_at
+        sent_at = publication_time(result, query.message.date if query is not None else None)
         keyboard = build_result_keyboard(result, config, sent_at, current_datetime())
         if query is not None:
             await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)

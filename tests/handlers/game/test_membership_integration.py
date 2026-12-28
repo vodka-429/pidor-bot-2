@@ -2,8 +2,8 @@
 import pytest
 from unittest.mock import MagicMock, AsyncMock
 
-from bot.app.models import GamePlayer, TGUser
-from bot.handlers.game.commands import pidor_cmd, pidoreg_cmd
+from bot.app.models import GamePlayer, GameResult, TGUser
+from bot.handlers.game.commands import current_datetime, pidor_cmd, pidoreg_cmd
 from bot.handlers.game.text_static import (
     ERROR_NOT_ENOUGH_PLAYERS,
     REGISTRATION_SUCCESS,
@@ -71,6 +71,10 @@ async def test_pidor_cmd_with_deactivated_players(mock_update, mock_context, moc
     # game_result query returns None (no existing result)
     mock_context.db_session.query.return_value.filter_by.return_value.one_or_none.return_value = None
     mock_context.db_session.query.return_value.filter_by.return_value.order_by.return_value.first.return_value = None
+    today = current_datetime()
+    mock_game_query.one.return_value = GameResult(
+        game_id=mock_game.id, year=today.year, day=today.timetuple().tm_yday, winner_id=active_players[0].id,
+    )
 
     # Мокируем stage messages
     mocker.patch('bot.handlers.game.commands.random.choice',

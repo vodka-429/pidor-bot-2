@@ -332,3 +332,15 @@ async def test_refresh_after_reroll_ttl_keeps_casino_button(db):
 def patch_config(**overrides):
     from unittest.mock import patch
     return patch('bot.handlers.game.config.get_config', return_value=make_config(**overrides))
+
+
+@pytest.mark.asyncio
+async def test_old_timer_never_brings_back_short_buttons_after_another_draw(db):
+    engine, (game_id, winner_id, _) = db
+    with Session(engine) as session:
+        old = session.exec(select(GameResult)).one()
+        session.add(GameResult(game_id=game_id, winner_id=winner_id, year=old.year, day=old.day + 1))
+        session.commit()
+    bot = _bot()
+    await _refresh(engine, bot, game_id, current_datetime())
+    bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=CHAT_ID, message_id=18362, reply_markup=None)

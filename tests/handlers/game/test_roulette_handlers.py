@@ -15,6 +15,7 @@ from bot.app.models import (
     Game,
     GamePlayer,
     GameResult,
+    GiveCoinsClick,
     PidorCoinTransaction,
     RouletteTable,
     TGUser,
@@ -359,6 +360,9 @@ async def test_open_from_command_keeps_short_buttons_until_publication_timeout(e
     mocker.patch.object(commands, "current_datetime", return_value=sent)
     mocker.patch.object(commands.asyncio, "create_task", side_effect=lambda coro: coro.close())
     await commands.send_result_with_reroll_button(update, context, "result", result.year, result.day)
+    session.expire_all()
+    assert result.result_sent_at == sent.replace(tzinfo=None)
+    context = _context(session, bot, players[0])  # После перезапуска chat_data пуста.
     rh.current_datetime.return_value = sent + timedelta(minutes=config.constants.reroll_timeout_minutes, seconds=-1)
     await rh.roulette_cmd(update, context)
     remaining = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
@@ -367,9 +371,14 @@ async def test_open_from_command_keeps_short_buttons_until_publication_timeout(e
     ]
 
 
-async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it(env, mocker):
+@pytest.mark.parametrize("new_year", [False, True])
+async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it(env, mocker, new_year):
+    from bot.handlers.game.draw_schedule_service import MOSCOW_TZ
+
     session, game, players, holder = env
-    drawn = NOW - timedelta(minutes=1)
+    drawn = NOW.replace(month=12, day=31, hour=20, minute=59) if new_year else NOW - timedelta(minutes=1)
+    now = drawn + timedelta(minutes=2)
+    rh.current_datetime.return_value = now
     year, day = drawn.year, drawn.timetuple().tm_yday
     result = GameResult(
         game_id=game.id, winner_id=players[0].id, year=year, day=day,
@@ -377,22 +386,26 @@ async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it
     )
     session.add(result)
     session.commit()
-    clock = mocker.patch.object(commands, "current_datetime", return_value=NOW)
+    clock = mocker.patch.object(commands, "current_datetime", return_value=now.astimezone(MOSCOW_TZ))
     mocker.patch.object(commands, "get_active_players", return_value=players)
     config = holder["config"]
     mocker.patch("bot.handlers.game.config.get_config", return_value=config)
     mocker.patch("bot.handlers.game.reroll_service.get_config_by_game_id", return_value=config)
     mocker.patch("bot.handlers.game.reroll_service.check_and_award_achievements", return_value=[])
-    mocker.patch("bot.handlers.game.selection_service.select_winner_with_effects",
-                 return_value=SelectionResult(players[1], False, False, False))
+    choose = mocker.patch(
+        "bot.handlers.game.selection_service.select_winner_with_effects",
+        return_value=SelectionResult(players[1], False, False, False),
+    )
     bot = _bot()
     context = _context(session, bot, players[0])
     update, query = _callback_update(f"reroll_{game.id}_{year}_{day}")
     query.message = SimpleNamespace(message_id=401, date=drawn)
     query.from_user = SimpleNamespace(id=players[0].tg_id)
-    update.effective_chat.send_message.return_value = SimpleNamespace(message_id=402, date=NOW)
+    update.effective_chat.send_message.return_value = SimpleNamespace(message_id=402, date=now)
     await commands.handle_reroll_callback(update, context)
 
+    assert choose.call_args.args[3] == drawn.astimezone(MOSCOW_TZ).date()
+    assert choose.call_args.args[4] is (not new_year)
     announcement = update.effective_chat.send_message.await_args
     assert "ПЕРЕВЫБОРЫ" in announcement.args[0]
     keyboard = announcement.kwargs["reply_markup"]
@@ -401,10 +414,19 @@ async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it
         f"givecoins_{game.id}_{year}_{day}_{players[1].id}", open_code,
     ]
     assert result.reroll_message_id == 402
+    assert result.result_sent_at == drawn.replace(tzinfo=None)
     query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
 
     # Таймер старого сообщения срабатывает на исходной границе, не через пять минут от перевыборов.
     clock.return_value = drawn + timedelta(minutes=config.constants.reroll_timeout_minutes)
+    # Кнопка под объявлением о перевыборах не получает новый срок после рестарта.
+    late_update, late = _callback_update(keyboard.inline_keyboard[0][0].callback_data)
+    late.message = SimpleNamespace(message_id=402, date=now)
+    late.from_user = SimpleNamespace(id=players[0].tg_id)
+    await commands.handle_give_coins_callback(late_update, _context(session, bot, players[0]))
+    assert session.exec(select(GiveCoinsClick)).all() == []
+    remaining = late.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+    assert [b.callback_data for row in remaining.inline_keyboard for b in row] == [open_code]
     await refresh_result_keyboard_after(
         bot, CHAT_ID, 401, game.id, year, day, drawn, 0, session_factory=lambda: Session(session.get_bind()),
     )
@@ -412,7 +434,7 @@ async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it
     assert edited["message_id"] == 402
     assert [b.callback_data for row in edited["reply_markup"].inline_keyboard for b in row] == [open_code]
 
-    rh.current_datetime.return_value = NOW + timedelta(hours=14)
+    rh.current_datetime.return_value = now + timedelta(hours=14)
     update, query = _callback_update(open_code)
     query.message.message_id = 402
     await rh.handle_roulette_open_callback(update, context)
@@ -651,3 +673,79 @@ async def test_bank_screen_shows_casino_reserve(mock_update, mock_context, mock_
         await handle_shop_bank_callback(mock_update, mock_context)
     text = query.edit_message_text.call_args[1]["text"]
     assert ("В резерве казино: 40" in text) is expected
+
+@pytest.mark.parametrize("kind", ["givecoins", "reroll"])
+@pytest.mark.parametrize("case", ["timeout", "restart", "other_chat", "next_draw", "another_message"])
+async def test_old_short_buttons_cannot_move_coins_or_change_winner(env, mocker, kind, case):
+    session, game, players, holder = env
+    config = holder["config"]
+    # Разные игровые дни могут оказаться ближе друг к другу, чем срок жизни кнопок.
+    sent = NOW.replace(month=12, day=31, hour=20, minute=59)
+    elapsed = timedelta(minutes=2)
+    if case == "timeout":
+        elapsed = timedelta(minutes=config.constants.reroll_timeout_minutes)
+    elif case == "restart":
+        elapsed = timedelta(hours=3)
+    mocker.patch.object(commands, "current_datetime", return_value=sent + elapsed)
+    mocker.patch("bot.handlers.game.config.get_config", return_value=config)
+    claim = mocker.patch("bot.handlers.game.give_coins_service.claim_coins", return_value=(True, 1))
+    reroll = mocker.patch("bot.handlers.game.reroll_service.execute_reroll", side_effect=AssertionError("stale reroll"))
+    year, day = sent.year, sent.timetuple().tm_yday
+    result = GameResult(
+        game_id=game.id, winner_id=players[0].id, year=year, day=day,
+        created_at=(sent - timedelta(seconds=20)).replace(tzinfo=None),
+        reroll_message_id=401, result_sent_at=sent.replace(tzinfo=None) if case != "restart" else None,
+    )
+    session.add(result)
+    if case == "next_draw":
+        session.add(GameResult(
+            game_id=game.id, winner_id=players[1].id, year=year + 1, day=1,
+            created_at=(sent + elapsed).replace(tzinfo=None),
+        ))
+    session.commit()
+    game_id = game.id + 1 if case == "other_chat" else game.id
+    callback = f"{kind}_{game_id}_{year}_{day}"
+    handler = commands.handle_reroll_callback
+    if kind == "givecoins":
+        callback += f"_{players[0].id}"
+        handler = commands.handle_give_coins_callback
+    update, query = _callback_update(callback)
+    query.from_user = SimpleNamespace(id=players[0].tg_id)
+    query.message = SimpleNamespace(message_id=402 if case == "another_message" else 401, date=sent)
+    await handler(update, _context(session, _bot(), players[0]))
+    assert query.answer.await_args.kwargs["show_alert"]
+    claim.assert_not_called()
+    reroll.assert_not_called()
+    assert result.reroll_available and result.winner_id == players[0].id
+    assert get_balance(session, game.id, players[0].id) == 100
+    if case in ("timeout", "restart"):
+        remaining = query.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+        assert [b.callback_data for row in remaining.inline_keyboard for b in row] == [
+            rh.open_callback_data(game.id, year, day),
+        ]
+    elif case == "next_draw":
+        query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+async def test_last_second_bonus_uses_the_draw_result_across_moscow_midnight(env, mocker):
+    session, game, players, holder = env
+    config = holder["config"]
+    sent = NOW.replace(month=12, day=31, hour=20, minute=59)
+    now = sent + timedelta(minutes=config.constants.reroll_timeout_minutes, seconds=-1)
+    mocker.patch.object(commands, "current_datetime", return_value=now)
+    mocker.patch("bot.handlers.game.config.get_config", return_value=config)
+    mocker.patch("bot.handlers.game.give_coins_service.get_config_by_game_id", return_value=config)
+    year, day = sent.year, sent.timetuple().tm_yday
+    result = GameResult(
+        game_id=game.id, winner_id=players[0].id, year=year, day=day, reroll_message_id=401,
+        created_at=(sent - timedelta(seconds=20)).replace(tzinfo=None), result_sent_at=sent.replace(tzinfo=None),
+    )
+    session.add(result)
+    session.commit()
+    player = players[1]
+    update, query = _callback_update(f"givecoins_{game.id}_{year}_{day}_{player.id}")
+    query.from_user = SimpleNamespace(id=player.tg_id)
+    query.message = SimpleNamespace(message_id=401, date=sent)
+    await commands.handle_give_coins_callback(update, _context(session, _bot(), player))
+    click = session.exec(select(GiveCoinsClick)).one()
+    assert (click.year, click.day, click.amount) == (year, day, config.constants.give_coins_amount)

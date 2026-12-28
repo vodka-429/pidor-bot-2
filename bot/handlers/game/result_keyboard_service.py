@@ -16,14 +16,11 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.app.models import GameResult
 from bot.handlers.game.config import GameConstants
-from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc
+from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc, latest_draw, lock_game
 from bot.handlers.game.roulette_service import can_open_table, roulette_deadline
 from bot.handlers.game.text_static import GIVE_COINS_BUTTON_TEXT, ROULETTE_OPEN_BUTTON, get_reroll_messages
 
 logger = logging.getLogger(__name__)
-
-# Время публикации исходного результата в chat_data, одно значение на чат.
-LAST_RESULT_MESSAGE = "last_result_message"
 
 
 @dataclass(frozen=True)
@@ -98,6 +95,8 @@ def _expires_at(
     if spec is ROULETTE_OPEN_SPEC:
         draw_at = game_result.created_at if game_result is not None else None
         return roulette_deadline(constants, draw_at or sent_at)
+    if game_result is not None and game_result.result_sent_at is not None:
+        sent_at = game_result.result_sent_at
     minutes = spec.ttl_minutes(constants)
     return None if minutes is None else as_utc(sent_at) + timedelta(minutes=minutes)
 
@@ -193,6 +192,42 @@ async def safe_edit_reply_markup(edit, reply_markup, **kwargs) -> bool:
         return False
 
 
+def publication_time(result: GameResult, message_date: Optional[datetime] = None) -> datetime:
+    """Для старых результатов берём дату исходного сообщения, но не нового объявления."""
+    if result.result_sent_at is not None:
+        return result.result_sent_at
+    if result.original_winner_id is None and isinstance(message_date, datetime):
+        return message_date
+    return result.created_at
+
+
+async def require_current_action(
+    query, context, config, spec: ResultButtonSpec, game_id: int, year: int, day: int, now: datetime,
+) -> Optional[GameResult]:
+    """Проверить короткую кнопку до любых начислений или списаний, в том числе после рестарта."""
+    if game_id != context.game.id:
+        await query.answer("Эта кнопка из другого чата.", show_alert=True)
+        return None
+
+    lock_game(context.db_session, game_id)
+    result = latest_draw(context.db_session, game_id)
+    if result is None or (result.year, result.day) != (year, day) or (
+        result.reroll_message_id is not None and result.reroll_message_id != query.message.message_id
+    ):
+        await query.answer("Эта кнопка устарела. Открой последний результат.", show_alert=True)
+        await safe_edit_reply_markup(query.edit_message_reply_markup, None)
+        return None
+
+    sent_at = publication_time(result, query.message.date)
+    deadline = _expires_at(spec, config.constants, sent_at, result)
+    if deadline is not None and as_utc(now) >= deadline:
+        await query.answer("Время для этой кнопки вышло.", show_alert=True)
+        keyboard = build_result_keyboard(result, config, sent_at, now)
+        await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
+        return None
+    return result
+
+
 def _default_session_factory():
     from bot.app.db import engine
     return Session(engine)
@@ -227,7 +262,10 @@ async def refresh_result_keyboard_after(
             # После перевыборов клавиатура могла переехать к новому объявлению.
             message_id = game_result.reroll_message_id or message_id
             config = get_config(chat_id)
-            keyboard = build_result_keyboard(game_result, config, sent_at, current_datetime())
+            current = latest_draw(session, game_id)
+            keyboard = None
+            if current is not None and current.id == game_result.id:
+                keyboard = build_result_keyboard(game_result, config, sent_at, current_datetime())
 
         await safe_edit_reply_markup(
             bot.edit_message_reply_markup, keyboard,

@@ -31,7 +31,7 @@ from bot.handlers.game.membership_service import (
 from bot.handlers.game.voting_helpers import get_player_weights, get_year_leaders
 from bot.handlers.game.config import is_test_chat, get_config
 from bot.handlers.game.draw_schedule_service import (
-    as_utc, choose_next_draw_at, format_draw_locked, format_next_draw,
+    MOSCOW_TZ, as_utc, choose_next_draw_at, day_to_date, format_draw_locked, format_next_draw, latest_draw,
 )
 from bot.handlers.game.coin_service import add_coins, get_balance, get_leaderboard, get_leaderboard_by_year, get_leaderboard_by_year_with_deposits, compute_redistribution_swap
 from bot.handlers.game.shop_service import is_leap_year, get_days_in_year, spend_coins
@@ -39,8 +39,6 @@ from bot.utils import escape_markdown2, escape_word, format_number, ECallbackCon
 
 # Получаем логгер для этого модуля
 logger = logging.getLogger(__name__)
-
-MOSCOW_TZ = ZoneInfo('Europe/Moscow')
 
 
 def current_datetime():
@@ -100,12 +98,6 @@ def get_dramatic_message(days_count: int) -> str:
         return MISSED_DAYS_15_30.format(days=days_count)
     else:  # 31+
         return MISSED_DAYS_31_PLUS.format(days=days_count)
-
-
-def day_to_date(year: int, day: int) -> datetime:
-    """Преобразование номера дня в дату"""
-    from datetime import timedelta
-    return datetime(year, 1, 1, tzinfo=MOSCOW_TZ) + timedelta(days=day - 1)
 
 
 class GECallbackContext(ECallbackContext):
@@ -187,10 +179,9 @@ async def send_result_with_reroll_button(
         cur_day: Текущий день года
     """
     from bot.handlers.game.result_keyboard_service import (
-        LAST_RESULT_MESSAGE, build_result_keyboard, get_expiry_times, refresh_result_keyboard_after,
+        build_result_keyboard, get_expiry_times, refresh_result_keyboard_after,
         safe_edit_reply_markup,
     )
-    from bot.handlers.game.roulette_service import latest_draw
     from bot.handlers.game.config import get_config
 
     # Получаем конфигурацию для чата
@@ -212,14 +203,11 @@ async def send_result_with_reroll_button(
     )
 
     if action_keyboard:
-        # Сохраняем ID сообщения для перерисовки кнопок по таймауту
-        game_result.reroll_message_id = result_message.message_id
-        context.db_session.commit()
-
-        # Короткие кнопки отсчитываются от публикации, даже если стол открыли командой.
+        # Срок действий отсчитываем от первой публикации, даже после рестарта и перевыборов.
         sent_at = result_message.date if isinstance(result_message.date, datetime) else now
-        if getattr(context, "chat_data", None) is not None:
-            context.chat_data[LAST_RESULT_MESSAGE] = (game_result.id, sent_at)
+        game_result.reroll_message_id = result_message.message_id
+        game_result.result_sent_at = as_utc(sent_at).replace(tzinfo=None)
+        context.db_session.commit()
         for expires_at in get_expiry_times(config, sent_at, game_result=game_result):
             delay_seconds = max(0.0, (expires_at - as_utc(current_datetime())).total_seconds()) + 1
             asyncio.create_task(refresh_result_keyboard_after(
@@ -2518,7 +2506,11 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
 @ensure_game
 async def handle_reroll_callback(update: Update, context: GECallbackContext):
     """Обработчик нажатия кнопки перевыбора."""
-    from bot.handlers.game.reroll_service import can_reroll, execute_reroll, reroll_winner_reward
+    from bot.handlers.game.reroll_service import execute_reroll, reroll_winner_reward
+    from bot.handlers.game.result_keyboard_service import (
+        REROLL_SPEC, build_result_keyboard, load_game_result, publication_time, require_current_action,
+        safe_edit_reply_markup,
+    )
     from bot.handlers.game.shop_service import can_afford
     from bot.handlers.game.coin_service import get_balance
     from bot.handlers.game.text_static import get_reroll_messages
@@ -2559,8 +2551,10 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
         await query.answer("❌ Ошибка обработки запроса")
         return
 
-    # Проверяем, что перевыбор ещё доступен
-    if not can_reroll(context.db_session, game_id, year, day):
+    result = await require_current_action(query, context, config, REROLL_SPEC, game_id, year, day, current_datetime())
+    if result is None:
+        return
+    if not result.reroll_available:
         await query.answer(reroll_msgs['error_already_used'], show_alert=True)
         logger.info(f"Reroll already used for game {game_id}, {year}-{day}")
         return
@@ -2584,31 +2578,29 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
     # Выполняем перевыбор
     players = get_active_players(context.db_session, context.game.id)
 
-    # Получаем текущую дату и проверяем, включена ли защита
+    # После полуночи эффекты по-прежнему относятся к дню исходного розыгрыша.
     from bot.handlers.game.game_effects_service import is_immunity_enabled
-    current_dt = current_datetime()
-    current_date = current_dt.date()
-    immunity_enabled = is_immunity_enabled(current_dt)
+    drawn_on = day_to_date(year, day)
+    immunity_enabled = is_immunity_enabled(drawn_on)
+    sent_at = publication_time(result, query.message.date)
+    result.result_sent_at = as_utc(sent_at).replace(tzinfo=None)
 
     from bot.handlers.game import jail_service
     excluded_ids = jail_service.get_reroll_excluded_ids(context.db_session, game_id, year, day)
 
     old_winner, new_winner, selection_result, awarded_achievements, coin_swap = execute_reroll(
         context.db_session, game_id, year, day,
-        context.tg_user.id, players, current_date, immunity_enabled, excluded_ids=excluded_ids
+        context.tg_user.id, players, drawn_on.date(), immunity_enabled, excluded_ids=excluded_ids
     )
 
     # Отправляем уведомление о перевыборе
     await query.answer(reroll_msgs['success_notification'], show_alert=True)
 
     # При доступном казино переносим живые кнопки к новому результату.
-    from bot.handlers.game.result_keyboard_service import (
-        build_result_keyboard, load_game_result, safe_edit_reply_markup,
-    )
     try:
         game_result = load_game_result(context.db_session, game_id, year, day)
         keyboard = (
-            build_result_keyboard(game_result, config, query.message.date, current_datetime())
+            build_result_keyboard(game_result, config, sent_at, current_datetime())
             if game_result is not None else None
         )
     except Exception as e:
@@ -2733,9 +2725,8 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
 @ensure_game
 async def handle_give_coins_callback(update: Update, context: GECallbackContext):
     """Обработчик нажатия кнопки 'Дайте койнов'."""
-    from bot.handlers.game.give_coins_service import (
-        has_claimed_today, claim_coins, get_day_winner_ids
-    )
+    from bot.handlers.game.give_coins_service import claim_coins
+    from bot.handlers.game.result_keyboard_service import GIVE_COINS_SPEC, require_current_action
     from bot.handlers.game.text_static import (
         GIVE_COINS_SUCCESS,
         GIVE_COINS_ALREADY_CLAIMED,
@@ -2754,7 +2745,8 @@ async def handle_give_coins_callback(update: Update, context: GECallbackContext)
     logger.info(f"Callback data: {query.data}")
 
     # Старая кнопка может остаться в чате после отключения фичи.
-    if not get_config(update.effective_chat.id).constants.give_coins_enabled:
+    config = get_config(update.effective_chat.id)
+    if not config.constants.give_coins_enabled:
         await query.answer(GIVE_COINS_ERROR_DISABLED, show_alert=True)
         logger.info(f"Give coins is disabled for chat {update.effective_chat.id}")
         return
@@ -2767,10 +2759,7 @@ async def handle_give_coins_callback(update: Update, context: GECallbackContext)
         return
 
     try:
-        game_id = int(parts[1])
-        year = int(parts[2])
-        day = int(parts[3])
-        winner_id = int(parts[4])
+        game_id, year, day, _winner_id = map(int, parts[1:])
     except (ValueError, IndexError) as e:
         logger.error(f"Failed to parse callback_data: {e}")
         await query.answer("❌ Ошибка обработки запроса")
@@ -2782,18 +2771,13 @@ async def handle_give_coins_callback(update: Update, context: GECallbackContext)
         logger.info(f"User {context.tg_user.id} is not registered in game {game_id}")
         return
 
-    # Проверяем, не получал ли уже койны сегодня
-    if has_claimed_today(context.db_session, game_id, context.tg_user.id, year, day):
-        await query.answer(GIVE_COINS_ALREADY_CLAIMED, show_alert=True)
-        logger.info(f"User {context.tg_user.id} already claimed coins today ({year}-{day})")
+    result = await require_current_action(
+        query, context, config, GIVE_COINS_SPEC, game_id, year, day, current_datetime(),
+    )
+    if result is None:
         return
-
-    # Пидоры дня - текущий и исходный (если были перевыборы).
-    # Без результата за день доверяем winner_id из callback.
-    winner_ids = get_day_winner_ids(context.db_session, game_id, year, day)
-    if winner_ids is None:
-        winner_ids = {winner_id}
-    is_winner = context.tg_user.id in winner_ids
+    # Обе награды определяются сохранённым результатом, включая исходного победителя.
+    is_winner = context.tg_user.id in (result.winner_id, result.original_winner_id)
 
     # Получаем койны
     success, amount = claim_coins(
@@ -2819,9 +2803,7 @@ async def handle_give_coins_callback(update: Update, context: GECallbackContext)
             f"new balance: {balance}"
         )
     else:
-        # Это не должно произойти, так как мы уже проверили has_claimed_today
         await query.answer(GIVE_COINS_ALREADY_CLAIMED, show_alert=True)
-        logger.warning(f"Unexpected failure to claim coins for user {context.tg_user.id}")
 
 
 @ensure_game

@@ -110,7 +110,7 @@ def db(config):
 def _sentence(db, player, reason="duel", jailed_on=TODAY, expires_at=FAR, **kwargs):
     sentence = JailSentence(
         game_id=db.game.id, user_id=player.id, officer_id=db.players[0].id, reason=reason,
-        jailed_on=jailed_on, created_at=NOW, expires_at=expires_at, **kwargs,
+        jailed_on=jailed_on, created_at=NOW - (TODAY - jailed_on), expires_at=expires_at, **kwargs,
     )
     db.session.add(sentence)
     db.session.commit()
@@ -118,7 +118,19 @@ def _sentence(db, player, reason="duel", jailed_on=TODAY, expires_at=FAR, **kwar
     return sentence
 
 
+def _draw(db, day=TODAY, at=NOW):
+    result = GameResult(
+        game_id=db.game.id, winner_id=db.players[0].id, year=day.year, day=day.timetuple().tm_yday,
+        created_at=at,
+    )
+    db.session.add(result)
+    db.session.commit()
+    return result
+
+
 def _officer(db, player, week=MONDAY):
+    if not db.session.exec(select(GameResult)).first():
+        _draw(db, TODAY - timedelta(days=1), NOW - timedelta(hours=20))
     term = OfficerTerm(game_id=db.game.id, user_id=player.id, week_start=week, score=1, started_at=NOW)
     db.session.add(term)
     db.session.commit()
@@ -428,7 +440,7 @@ def _jail(db, target, reason="duel", officer=None, today=TODAY):
     )[1]
 
 
-def test_officer_jails_duel_challenger_once_a_day(db):
+def test_officer_jails_duel_challenger_once_per_draw(db):
     officer, challenger, target, other = db.players[:4]
     _officer(db, officer)
     duel = _duel(db, challenger, target)
@@ -439,7 +451,108 @@ def test_officer_jails_duel_challenger_once_a_day(db):
     assert _jail(db, challenger) == "success"
     sentence = db.session.exec(select(JailSentence)).one()
     assert (sentence.duel_id, sentence.expires_at) == (duel.id, NOW + timedelta(hours=72))
-    assert _jail(db, other) == "daily_limit"
+    assert _jail(db, other) == "draw_limit"
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_last_minute_arrest_does_not_consume_the_next_draw(db, rotate):
+    old, new, challenger, target = db.players[:4]
+    term = _officer(db, old)
+    _duel(db, challenger, target)
+    assert _jail(db, challenger) == "success"
+    later = NOW + timedelta(seconds=13)
+    assert jail_service.finish_draw(
+        db.session, db.game.id, {challenger.id}, YEAR, DAY_OF_YEAR, later,
+    ) == [challenger.id]
+    draw = _draw(db, TODAY, later)
+    if rotate:
+        term.ended_at = later
+        db.session.commit()
+        _officer(db, new)
+    current = new if rotate else old
+    accused = old if rotate else new
+    _duel(db, accused, target, day=DAY_OF_YEAR + 1, created_day=DAY_OF_YEAR)
+    ok, _, sentence = jail_service.jail_player(
+        db.session, db.game.id, current.id, accused.id, "duel", TODAY, later + timedelta(hours=4),
+    )
+    assert ok and sentence.officer_draw_id == draw.id
+    assert [s.jailed_on for s in db.session.exec(select(JailSentence)).all()] == [TODAY, TODAY]
+
+
+@pytest.mark.parametrize("reason", ["bail", "repaid", "expired"])
+def test_only_a_main_draw_renews_the_arrest_after_release(db, reason):
+    officer, player, other, payer = db.players[:4]
+    _officer(db, officer)
+    _overdue(db, other)
+    if reason == "repaid":
+        _overdue(db, player)
+        assert _jail(db, player, "credit") == "success"
+        assert repay_credit(db.session, db.game.id, player.id, TODAY)[0]
+    else:
+        _duel(db, player, payer)
+        assert _jail(db, player) == "success"
+        if reason == "bail":
+            assert _bail(db, db.session.exec(select(JailSentence)).one(), payer) == "success"
+    draw = db.session.exec(select(GameResult)).one()
+    draw.original_winner_id = draw.winner_id
+    draw.winner_id = payer.id
+    draw.reroll_available = False
+    db.session.commit()
+    later = NOW + timedelta(days=4)
+    assert not jail_service.get_active_sentences(db.session, db.game.id, later)
+    for days in (1, 4):
+        assert jail_service.jail_player(
+            db.session, db.game.id, officer.id, other.id, "credit",
+            TODAY + timedelta(days=days), NOW + timedelta(days=days),
+        )[1] == "draw_limit"
+    _draw(db, TODAY + timedelta(days=4), later)
+    assert jail_service.jail_player(
+        db.session, db.game.id, officer.id, other.id, "credit", TODAY + timedelta(days=4), later,
+    )[0]
+
+
+def test_legacy_arrests_only_consume_the_draw_they_followed(db):
+    officer, first, second = db.players[:3]
+    _officer(db, officer)
+    _sentence(db, first, released_at=NOW)
+    _overdue(db, second)
+    assert _jail(db, second, "credit") == "draw_limit"
+    _draw(db, TODAY, NOW + timedelta(seconds=13))
+    assert jail_service.jail_player(
+        db.session, db.game.id, officer.id, second.id, "credit", TODAY, NOW + timedelta(minutes=1),
+    )[0]
+
+
+def test_officer_and_roulette_share_the_same_draw_across_the_new_year(db):
+    from sqlalchemy import null
+    from bot.handlers.game.roulette_service import can_open_table
+
+    first = TODAY.replace(month=12, day=30)
+    first_at = NOW.replace(month=12, day=30)
+    next_year = first + timedelta(days=2)
+    draw = _draw(db, first, first_at)
+    # Зачёт пропущенного дня и чужой чат не начинают игру.
+    db.session.add(GameResult(
+        game_id=db.game.id, winner_id=db.players[2].id, year=first.year,
+        day=draw.day + 1, created_at=null(),
+    ))
+    another = Game(chat_id=CHAT_ID - 1)
+    db.session.add(another)
+    db.session.flush()
+    db.session.add(GameResult(
+        game_id=another.id, winner_id=db.players[1].id, year=next_year.year, day=1,
+    ))
+    db.session.commit()
+
+    def check(expected):
+        free = jail_service.available_officer_draw(db.session, db.game.id)
+        assert free.id == expected.id
+        assert can_open_table(
+            db.session, db.game.id, next_year, db.config.constants, first_at + timedelta(days=2),
+        ) == (True, "success", (free.year, free.day))
+
+    check(draw)
+    check(_draw(db, next_year, first_at + timedelta(days=2)))
 
 
 def test_one_duel_one_sentence(db):
@@ -787,7 +900,7 @@ def test_admin_arrest_jails_batch_without_spending_officer_limit(db):
         (admin.id, admin.id, "admin"), (target.id, admin.id, "admin"),
     ]
     assert all(s.expires_at == NOW + timedelta(hours=72) for s in sentences)
-    assert jail_service.get_today_sentence(db.session, db.game.id, TODAY) is None
+    assert jail_service.available_officer_draw(db.session, db.game.id) is not None
     assert jail_service.jail_player(
         db.session, db.game.id, officer.id, challenger.id, "duel", TODAY, NOW,
     )[1] == "success"
@@ -894,13 +1007,14 @@ def test_admin_arrest_does_not_start_debtor_cooldown(db):
     assert [(c.user_id, c.reason) for c in candidates] == [(debtor.id, "credit")]
 
 
-def test_officer_daily_limit_is_still_unique_in_db(db):
-    _sentence(db, db.players[1])
+def test_officer_draw_limit_is_unique_in_db(db):
+    draw = _draw(db)
+    _sentence(db, db.players[1], officer_draw_id=draw.id, released_at=NOW)
     _sentence(db, db.players[2], reason="admin")
     _sentence(db, db.players[3], reason="admin")
 
     with pytest.raises(IntegrityError):
-        _sentence(db, db.players[4], reason="credit")
+        _sentence(db, db.players[4], reason="credit", jailed_on=TODAY + timedelta(days=1), officer_draw_id=draw.id)
 
 
 def _migration(name):
@@ -919,13 +1033,14 @@ def _insert_sentence(connection, user_id, reason, day="2026-06-17", released=Non
     ), {"user_id": user_id, "reason": reason, "day": day, "released": released})
 
 
-def test_admin_arrest_migration_upgrade_and_downgrade():
+@pytest.fixture
+def admin_schema():
     jail = _migration("x9y0z1a2b3c4_add_jail.py")
     admin = _migration("y0z1a2b3c4d5_add_admin_arrest.py")
     assert admin.down_revision == jail.revision
 
     with create_engine("sqlite://").connect() as connection:
-        for table in ("game", "tguser", "coinduel"):
+        for table in ("game", "tguser", "coinduel", "gameresult"):
             connection.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
         connection.execute(text(
             "CREATE TABLE coincredit (id INTEGER PRIMARY KEY, game_id INTEGER, user_id INTEGER,"
@@ -936,20 +1051,54 @@ def test_admin_arrest_migration_upgrade_and_downgrade():
             jail.upgrade()
             admin.upgrade()
 
-            _insert_sentence(connection, 1, "duel")
-            _insert_sentence(connection, 2, "admin")
-            _insert_sentence(connection, 3, "admin")
-            for user_id, reason in ((4, "credit"), (1, "admin")):  # лимит дня и двойной срок
-                with pytest.raises(IntegrityError):
-                    _insert_sentence(connection, user_id, reason)
+            yield connection, admin
 
-            with pytest.raises(RuntimeError, match="Cannot downgrade"):
-                admin.downgrade()
-            assert connection.execute(text("SELECT COUNT(*) FROM jailsentence")).scalar() == 3
 
-            connection.execute(text("DELETE FROM jailsentence WHERE reason = 'admin'"))
-            _insert_sentence(connection, 2, "duel", day="2026-06-16", released="2026-06-16 10:00:00")
-            _insert_sentence(connection, 2, "duel", day="2026-06-15", released="2026-06-15 10:00:00")
-            admin.downgrade()
-            with pytest.raises(IntegrityError):
-                _insert_sentence(connection, 5, "admin")
+def test_admin_arrest_migration_upgrade_and_downgrade(admin_schema):
+    connection, admin = admin_schema
+    _insert_sentence(connection, 1, "duel")
+    _insert_sentence(connection, 2, "admin")
+    _insert_sentence(connection, 3, "admin")
+    for user_id, reason in ((4, "credit"), (1, "admin")):  # лимит дня и двойной срок
+        with pytest.raises(IntegrityError):
+            _insert_sentence(connection, user_id, reason)
+
+    with pytest.raises(RuntimeError, match="Cannot downgrade"):
+        admin.downgrade()
+    assert connection.execute(text("SELECT COUNT(*) FROM jailsentence")).scalar() == 3
+
+    connection.execute(text("DELETE FROM jailsentence WHERE reason = 'admin'"))
+    _insert_sentence(connection, 2, "duel", day="2026-06-16", released="2026-06-16 10:00:00")
+    _insert_sentence(connection, 2, "duel", day="2026-06-15", released="2026-06-15 10:00:00")
+    admin.downgrade()
+    with pytest.raises(IntegrityError):
+        _insert_sentence(connection, 5, "admin")
+
+@pytest.mark.parametrize("second_arrest", [False, True])
+def test_draw_migration_preserves_history_and_guards_downgrade(admin_schema, second_arrest):
+    connection, admin = admin_schema
+    migration = _migration("z1a2b3c4d5e6_bind_actions_to_draws.py")
+    assert migration.down_revision == admin.revision
+    connection.execute(text("INSERT INTO gameresult (id) VALUES (10), (11)"))
+    _insert_sentence(connection, 1, "duel", released="2026-06-17 10:00:00")
+    _insert_sentence(connection, 2, "admin")
+    migration.upgrade()
+
+    assert connection.execute(text("SELECT result_sent_at FROM gameresult WHERE id = 10")).scalar() is None
+    assert connection.execute(text("SELECT officer_draw_id FROM jailsentence")).scalars().all() == [None, None]
+    connection.execute(text("UPDATE jailsentence SET officer_draw_id = 10 WHERE reason = 'duel'"))
+    with pytest.raises(IntegrityError):
+        _insert_sentence(connection, 2, "admin")  # Сохраняется частичный индекс на действующий срок.
+    _insert_sentence(connection, 3, "credit", day="2026-06-17" if second_arrest else "2026-06-18")
+    with pytest.raises(IntegrityError):
+        connection.execute(text("UPDATE jailsentence SET officer_draw_id = 10 WHERE reason = 'credit'"))
+    connection.execute(text("UPDATE jailsentence SET officer_draw_id = 11 WHERE reason = 'credit'"))
+    if second_arrest:
+        with pytest.raises(RuntimeError, match="Cannot downgrade"):
+            migration.downgrade()
+        assert connection.execute(text("SELECT COUNT(*) FROM jailsentence WHERE officer_draw_id IS NOT NULL")).scalar() == 2
+    else:
+        migration.downgrade()
+        with pytest.raises(IntegrityError):
+            _insert_sentence(connection, 4, "duel")
+    assert connection.execute(text("SELECT COUNT(*) FROM jailsentence")).scalar() == 3

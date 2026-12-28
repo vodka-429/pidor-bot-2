@@ -333,6 +333,7 @@ async def _click(db, user, callback_winner):
     query.from_user.id = user.tg_id
     query.data = f"givecoins_{db.game.id}_{YEAR}_{DAY}_{callback_winner.id}"
     query.answer = AsyncMock()
+    query.edit_message_reply_markup = AsyncMock()
     update = SimpleNamespace(
         effective_chat=SimpleNamespace(id=CHAT_ID),
         callback_query=query,
@@ -380,15 +381,14 @@ class TestGiveCoinsCallbackAfterReroll:
 
         assert _received(db, original) == db.config.constants.give_coins_winner_amount
 
-    async def test_fallback_to_callback_winner_without_result(self, give_coins_db):
+    async def test_no_reward_without_a_recorded_draw(self, give_coins_db):
         db = give_coins_db
         winner, regular, _ = db.players
 
-        await _click(db, winner, callback_winner=winner)
-        await _click(db, regular, callback_winner=winner)
-
-        assert _received(db, winner) == db.config.constants.give_coins_winner_amount
-        assert _received(db, regular) == db.config.constants.give_coins_amount
+        for user in (winner, regular):
+            query = await _click(db, user, callback_winner=winner)
+            assert query.answer.await_args.kwargs["show_alert"]
+            assert _received(db, user) == 0
 
     async def test_disabled_feature_answers_early(self, give_coins_db, mocker):
         from bot.handlers.game.text_static import GIVE_COINS_ERROR_DISABLED

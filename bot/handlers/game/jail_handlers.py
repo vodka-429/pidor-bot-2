@@ -73,8 +73,10 @@ def jail_callback(owner_id: int) -> str:
     return f"shop_jail_{owner_id}"
 
 
-def jail_put_callback(target_id: int, reason: str, owner_id: int) -> str:
-    return f"jail_put_{target_id}_{reason}_{owner_id}"
+def jail_put_callback(
+    target_id: int, reason: str, cause_id: int, year: int, day: int, owner_id: int,
+) -> str:
+    return f"jail_put_{target_id}_{reason}_{cause_id}_{year}_{day}_{owner_id}"
 
 
 def jail_bail_callback(sentence_id: int) -> str:
@@ -116,6 +118,10 @@ def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, to
     def _name(uid: int) -> str:
         return jail_service.get_user_name(db, uid)
 
+    def _short_name(uid: int) -> str:
+        name = _name(uid)
+        return name if len(name) <= 18 else name[:17] + "…"
+
     officer = jail_service.get_officer(db, game_id)
     lines = [
         JAIL_SCREEN_HEADER,
@@ -143,17 +149,22 @@ def build_jail_view(db, game_id: int, user_id: int, owner_id: int, constants, to
 
     if officer is not None and officer.user_id == user_id:
         lines.append("")
-        if jail_service.get_today_sentence(db, game_id, today) is not None:
+        draw = jail_service.available_officer_draw(db, game_id)
+        if draw is None:
             lines.append(JAIL_OFFICER_DONE)
         else:
             candidates = jail_service.get_jail_candidates(db, game_id, today)
             lines.append(JAIL_OFFICER_CAN if candidates else JAIL_OFFICER_NOBODY)
             for candidate in candidates:
+                reason = JAIL_REASON_TEXT[candidate.reason]
+                if candidate.fight_date is not None:
+                    opponent = _short_name(candidate.opponent_id)
+                    reason = f"🥊 {candidate.fight_date:%d.%m.%Y} против {opponent}"
                 rows.append([InlineKeyboardButton(
-                    JAIL_PUT_BUTTON.format(
-                        user=_name(candidate.user_id), reason=JAIL_REASON_TEXT[candidate.reason],
+                    JAIL_PUT_BUTTON.format(user=_short_name(candidate.user_id), reason=reason),
+                    callback_data=jail_put_callback(
+                        candidate.user_id, candidate.reason, candidate.cause_id, draw.year, draw.day, owner_id,
                     ),
-                    callback_data=jail_put_callback(candidate.user_id, candidate.reason, owner_id),
                 )])
     if not constants.jail_admin_usernames or _is_listed(constants, username):
         next_date = jail_service.get_admin_arrest_next_date(db, game_id, today)
@@ -232,7 +243,7 @@ async def handle_shop_jail_callback(update: Update, context: ECallbackContext):
 async def handle_jail_put_callback(update: Update, context: ECallbackContext):
     """Участковый сажает: объявление в чате с кнопкой залога."""
     query = update.callback_query
-    _, _, target, reason, owner = query.data.split("_")
+    _, _, target, reason, *reference, owner = query.data.split("_")
     target_id, owner_id = int(target), int(owner)
     if query.from_user.id != owner_id:
         await query.answer(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
@@ -241,9 +252,18 @@ async def handle_jail_put_callback(update: Update, context: ECallbackContext):
     db = context.db_session
     success, code, sentence = jail_service.jail_player(
         db, context.game.id, context.tg_user.id, target_id, reason, current_datetime().date(),
+        expected_case=tuple(map(int, reference)),  # Старые кнопки без основания только обновляют экран.
     )
     if not success:
         await query.answer(JAIL_ERRORS[code], show_alert=True)
+        if code in ("stale_case", "draw_limit", "already_jailed", "not_officer"):
+            text, keyboard = build_jail_view(
+                db, context.game.id, context.tg_user.id, owner_id, constants,
+                current_datetime().date(), username=query.from_user.username,
+            )
+            await _try_telegram(
+                query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard), "refresh jail menu",
+            )
         return
 
     text = JAIL_ANNOUNCEMENT.format(
