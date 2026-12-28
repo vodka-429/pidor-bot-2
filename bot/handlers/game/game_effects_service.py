@@ -30,7 +30,7 @@ def filter_protected_players(
     current_day = current_date.timetuple().tm_yday
 
     for player in players:
-        effect = get_or_create_player_effects(db_session, game_id, player.id)
+        effect = get_or_create_player_effects(db_session, game_id, player.id, auto_commit=False)
 
         # Проверяем защиту: активна если год и день совпадают с текущими
         is_protected = (effect.immunity_year == current_year and effect.immunity_day == current_day)
@@ -148,7 +148,7 @@ def check_winner_immunity(
         immunity_buyer_id если защищён (может совпадать с winner.id при самозащите),
         None если не защищён.
     """
-    winner_effect = get_or_create_player_effects(db_session, game_id, winner.id)
+    winner_effect = get_or_create_player_effects(db_session, game_id, winner.id, auto_commit=False)
 
     current_year = current_date.year
     current_day = current_date.timetuple().tm_yday

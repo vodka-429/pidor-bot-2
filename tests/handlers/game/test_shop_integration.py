@@ -52,7 +52,7 @@ async def test_immunity_blocks_selection(mock_update, mock_context, mock_game, s
 
     # Mock get_or_create_player_effects to return effects
     # ВАЖНО: патчим в game_effects_service, так как там функция импортируется напрямую
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == sample_players[0].id:
             return effect1
         return GamePlayerEffect(game_id=game_id, user_id=user_id)
@@ -157,7 +157,7 @@ async def test_immunity_reselection(mock_update, mock_context, mock_game, sample
         immunity_last_used=date(2024, 6, 14)
     )
 
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == sample_players[0].id:
             return effect1
         return GamePlayerEffect(game_id=game_id, user_id=user_id)
@@ -237,7 +237,7 @@ async def test_immunity_message_shown(mock_update, mock_context, mock_game, samp
         immunity_last_used=date(2024, 6, 14)
     )
 
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == sample_players[0].id:
             return effect1
         return GamePlayerEffect(game_id=game_id, user_id=user_id)
@@ -741,7 +741,7 @@ async def test_combined_effects(mock_update, mock_context, mock_game, sample_pla
         is_used=False
     )
 
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if user_id == sample_players[0].id:
             return effect0
         return GamePlayerEffect(game_id=game_id, user_id=user_id)
@@ -820,7 +820,7 @@ async def test_all_players_protected(mock_update, mock_context, mock_game, sampl
     mocker.patch('bot.handlers.game.commands.current_datetime', return_value=mock_dt)
 
     # All players have immunity for today
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         return GamePlayerEffect(
             game_id=game_id,
             user_id=user_id,
@@ -870,7 +870,7 @@ async def test_effects_isolated_between_games(mock_update, mock_context, sample_
     )
 
     # Mock get_or_create_player_effects to return different effects for different games
-    def mock_get_effects(db_session, game_id, user_id):
+    def mock_get_effects(db_session, game_id, user_id, *, auto_commit=True):
         if game_id == game1.id and user_id == sample_players[0].id:
             return effect_game1_player0
         # For game2, return effect without immunity
