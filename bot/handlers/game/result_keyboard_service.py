@@ -17,11 +17,12 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from bot.app.models import GameResult
 from bot.handlers.game.config import GameConstants
 from bot.handlers.game.draw_schedule_service import MOSCOW_TZ, as_utc, latest_draw, lock_game
+from bot.handlers.game.reroll_service import is_reroll_day
 from bot.handlers.game.roulette_service import can_open_table, roulette_deadline
 from bot.handlers.game.text_static import (
     FINAL_VOTING_OPEN_BUTTON, GIVE_COINS_BUTTON_TEXT, ROULETTE_OPEN_BUTTON, get_reroll_messages,
 )
-from bot.handlers.game.voting_helpers import FinalBallot, prepare_final_ballot
+from bot.handlers.game.voting_helpers import prepare_final_ballot
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,9 @@ REROLL_SPEC = ResultButtonSpec(
     kind="reroll",
     is_enabled=lambda constants: constants.reroll_enabled,
     ttl_minutes=lambda constants: constants.reroll_timeout_minutes,
-    is_available=lambda game_result, constants, now: bool(game_result.reroll_available),
+    is_available=lambda result, constants, now: (
+        result.reroll_available and is_reroll_day(result.year, result.day)
+    ),
     build=lambda game_result, config: InlineKeyboardButton(
         get_reroll_messages(config)['button_text'],
         callback_data=f"reroll_{game_result.game_id}_{game_result.year}_{game_result.day}",
@@ -101,9 +104,9 @@ def _final_voting_available(game_result: GameResult, constants: GameConstants, n
     if not is_final_voting_draw(game_result, now):
         return False
     session = object_session(game_result)
-    return session is not None and isinstance(
-        prepare_final_ballot(session, game_result.game, now.astimezone(MOSCOW_TZ), constants), FinalBallot,
-    )
+    return session is not None and prepare_final_ballot(
+        session, game_result.game, now.astimezone(MOSCOW_TZ), constants,
+    ) is not None
 
 
 FINAL_VOTING_SPEC = ResultButtonSpec(

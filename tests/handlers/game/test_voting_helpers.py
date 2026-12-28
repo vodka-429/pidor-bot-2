@@ -2347,8 +2347,8 @@ def test_format_voting_results_percentage_sum():
 
 
 @pytest.mark.unit
-def test_format_voting_rules_message(sample_players):
-    """Test format_voting_rules_message creates correct informational message."""
+def test_final_ballot_shows_weights_and_draw_deadline(sample_players):
+    """Test the ballot sent with the voting buttons."""
     # Setup player weights
     sample_players[0].first_name = "Алиса"
     sample_players[0].last_name = "Смит"
@@ -2367,8 +2367,8 @@ def test_format_voting_rules_message(sample_players):
     excluded_leaders = [(sample_players[0], 5)]
 
     # Execute
-    from bot.handlers.game.voting_helpers import format_voting_rules_message
-    result = format_voting_rules_message(
+    from bot.handlers.game.voting_helpers import format_weights_message
+    result = format_weights_message(
         player_weights,
         missed_count=7,
         max_votes=1,
@@ -2385,7 +2385,7 @@ def test_format_voting_rules_message(sample_players):
     assert "Максимум *1*" in result  # max votes info
     assert "30 декабря" in result and "31 декабря" in result
     assert "24 часа" not in result
-    assert "Запустить голосование можно 29 или 30 декабря" in result  # date info
+    assert "/pidorfinal" not in result
 
     # Verify proper MarkdownV2 escaping
     assert "\\(" in result  # parentheses escaped

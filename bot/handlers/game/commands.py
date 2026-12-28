@@ -23,7 +23,7 @@ from bot.handlers.game.text_static import STATS_PERSONAL, \
     CURRENT_DAY_GAME_RESULT, \
     YEAR_RESULTS_MSG, YEAR_RESULTS_ANNOUNCEMENT, TIEBREAKER_SUMMARY, REGISTRATION_MANY_SUCCESS, \
     ERROR_ALREADY_REGISTERED_MANY, VOTING_ENDED_RESPONSE, \
-    FINAL_VOTING_CLOSE_ERROR_NOT_AUTHORIZED, COIN_INFO, \
+    COIN_INFO, \
     COINS_PERSONAL, COINS_CURRENT_YEAR, COINS_ALL_TIME, COINS_LIST_ITEM, COIN_EARNED, COIN_INFO_SELF_PIDOR, COIN_SWAP_MESSAGE, \
     PLAYER_REMOVE_SUCCESS, PLAYER_REMOVE_NONE, PLAYER_REMOVE_NOT_ADMIN
 from bot.handlers.game.membership_service import (
@@ -32,13 +32,13 @@ from bot.handlers.game.membership_service import (
 from bot.handlers.game.voting_helpers import (
     get_all_missed_days, get_player_weights, get_year_leaders, prepare_final_ballot, split_voting_message,
 )
-from bot.handlers.game.config import ChatConfig, get_config, get_enabled_chats, is_test_chat
+from bot.handlers.game.config import ChatConfig, get_config, get_enabled_chats
 from bot.handlers.game.draw_schedule_service import (
     MOSCOW_TZ, as_utc, choose_next_draw_at, day_to_date, format_draw_locked, format_next_draw, latest_draw, lock_game,
 )
 from bot.handlers.game.coin_service import add_coins, get_balance, get_leaderboard, get_leaderboard_by_year, get_leaderboard_by_year_with_deposits, compute_redistribution_swap
 from bot.handlers.game.shop_service import is_leap_year, get_days_in_year, spend_coins
-from bot.utils import escape_markdown2, escape_word, format_number, ECallbackContext, get_allowed_final_voting_closers
+from bot.utils import escape_markdown2, escape_word, format_number, ECallbackContext
 
 # Получаем логгер для этого модуля
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ def settle_tiebreaker(context: GECallbackContext, year: int, config: ChatConfig)
     # Дополнительная победа не открывает новый раунд казино.
     context.game.results.append(GameResult(
         game_id=context.game.id, year=year, day=get_days_in_year(year) + 1,
-        winner=winner, created_at=null(),
+        winner=winner, created_at=null(), reroll_available=False,
     ))
     add_coins(
         session, context.game.id, winner.id, config.constants.coins_per_win, year,
@@ -424,7 +424,9 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         # Сбрасываем двойной шанс у победителя (если был активен)
         reset_double_chance(context.db_session, context.game.id, winner.id, current_date)
 
-        context.game.results.append(GameResult(game_id=context.game.id, year=cur_year, day=cur_day, winner=winner))
+        context.game.results.append(GameResult(
+            game_id=context.game.id, year=cur_year, day=cur_day, winner=winner, reroll_available=not last_day,
+        ))
 
         if is_self_pidor:
             # Начислить специальные койны с множителем
@@ -1064,13 +1066,6 @@ async def pidormissed_cmd(update: Update, context: GECallbackContext):
     logger.info(f"Showed {missed_count} missed days for game {context.game.id}")
 
 
-@ensure_game
-async def pidorfinal_cmd(update: Update, context: GECallbackContext):
-    """Ручной запуск и просмотр правил вне сезона."""
-    lock_game(context.db_session, context.game.id)
-    await _start_final_voting(update, context, get_config(update.effective_chat.id), current_datetime())
-
-
 async def handle_final_voting_open_callback(update: Update, context: GECallbackContext):
     """Любой участник чата может открыть голосование под актуальным результатом 29 декабря."""
     from bot.handlers.game.result_keyboard_service import (
@@ -1118,24 +1113,18 @@ async def _refresh_final_button(context: GECallbackContext, config: ChatConfig, 
 
 async def _start_final_voting(
     update: Update, context: GECallbackContext, config: ChatConfig, now: datetime,
-    result: Optional[GameResult] = None,
+    result: GameResult,
 ):
-    from bot.handlers.game.result_keyboard_service import is_final_voting_draw
     from bot.handlers.game.voting_helpers import create_voting_keyboard, format_weights_message
 
     session = context.db_session
     ballot = prepare_final_ballot(session, context.game, now, config.constants)
-    if isinstance(ballot, str):
-        if result is None:
-            for part in split_voting_message(ballot):
-                await update.effective_chat.send_message(part, parse_mode="MarkdownV2")
-        else:
-            await update.callback_query.answer("Голосование уже запущено или недоступно.", show_alert=True)
-            await _refresh_final_button(context, config, result, now)
+    if ballot is None:
+        await update.callback_query.answer("Голосование уже запущено или недоступно.", show_alert=True)
+        await _refresh_final_button(context, config, result, now)
         return
 
-    if result is not None:
-        await update.callback_query.answer()
+    await update.callback_query.answer()
     voting = FinalVoting(
         game_id=context.game.id, year=now.year, poll_id='', poll_message_id=0,
         started_at=as_utc(now).replace(tzinfo=None),
@@ -1168,10 +1157,7 @@ async def _start_final_voting(
     session.commit()
     logger.info("Started final voting: game=%s year=%s id=%s", context.game.id, now.year, voting.id)
 
-    if result is None and (now.month, now.day) == (12, 29):
-        result = latest_draw(session, context.game.id)
-    if result is not None and is_final_voting_draw(result, now):
-        await _refresh_final_button(context, config, result, now)
+    await _refresh_final_button(context, config, result, now)
 
 
 async def handle_vote_callback(update: Update, context: ECallbackContext):
@@ -1353,101 +1339,6 @@ async def pidorfinalstatus_cmd(update: Update, context: GECallbackContext):
     # Логируем всех победителей
     winners_log = winners_text.replace('\\', '')  # Убираем экранирование для лога
     logger.info(f"Final voting completed for game {context.game.id}, year {cur_year}, winners: {winners_log}")
-
-
-@ensure_game
-async def pidorfinalclose_cmd(update: Update, context: GECallbackContext):
-    """Завершить финальное голосование вручную (только для администраторов)"""
-    from bot.handlers.game.text_static import (
-        FINAL_VOTING_CLOSE_SUCCESS,
-        FINAL_VOTING_CLOSE_ERROR_NOT_ADMIN,
-        FINAL_VOTING_CLOSE_ERROR_NOT_ACTIVE,
-    )
-
-    logger.info(f"pidorfinalclose_cmd started for chat {update.effective_chat.id}")
-
-    # Получаем текущий год
-    current_dt = current_datetime()
-    cur_year = current_dt.year
-
-    # Находим активное голосование для текущего года
-    final_voting = context.db_session.query(FinalVoting).filter_by(
-        game_id=context.game.id,
-        year=cur_year
-    ).one_or_none()
-
-    # Проверяем, что голосование существует и активно
-    if final_voting is None or final_voting.ended_at is not None:
-        await update.effective_chat.send_message(
-            FINAL_VOTING_CLOSE_ERROR_NOT_ACTIVE,
-            parse_mode="MarkdownV2"
-        )
-        logger.warning(f"No active voting found for game {context.game.id}, year {cur_year}")
-        return
-
-    # Проверяем, что команду вызвал администратор чата
-    try:
-        chat_member = await context.bot.get_chat_member(
-            chat_id=update.effective_chat.id,
-            user_id=update.effective_user.id
-        )
-        is_admin = chat_member.status in ['creator', 'administrator']
-    except Exception as e:
-        logger.error(f"Failed to check admin status: {e}")
-        is_admin = False
-
-    if not is_admin:
-        await update.effective_chat.send_message(
-            FINAL_VOTING_CLOSE_ERROR_NOT_ADMIN,
-            parse_mode="MarkdownV2"
-        )
-        logger.warning(f"Non-admin user {update.effective_user.id} tried to close voting")
-        return
-
-    # Проверяем, что команду вызвал разрешенный пользователь
-    allowed_closers = get_allowed_final_voting_closers()
-    user_username = context.tg_user.full_username()
-
-    # Если список разрешенных пользователей не пуст, проверяем username
-    if allowed_closers and user_username not in allowed_closers:
-        await update.effective_chat.send_message(
-            FINAL_VOTING_CLOSE_ERROR_NOT_AUTHORIZED,
-            parse_mode="MarkdownV2"
-        )
-        logger.warning(f"User {update.effective_user.id} with username '{user_username}' tried to close voting")
-        return
-
-    # Проверяем, что прошло не менее 24 часов с момента старта голосования (пропускаем для тестового чата)
-    if not is_test_chat(update.effective_chat.id):
-        from datetime import timedelta
-        min_voting_duration = timedelta(hours=24)
-
-        time_since_start = as_utc(current_dt) - as_utc(final_voting.started_at)
-        if time_since_start < min_voting_duration:
-            remaining_time = min_voting_duration - time_since_start
-            hours_remaining = int(remaining_time.total_seconds() // 3600)
-            minutes_remaining = int((remaining_time.total_seconds() % 3600) // 60)
-
-            await update.effective_chat.send_message(
-                f"❌ *Ошибка\\!* Вручную голосование можно завершить через 24 часа после старта\\.\n\n"
-                f"Осталось: *{format_number(hours_remaining)}* ч\\. *{format_number(minutes_remaining)}* мин\\.",
-                parse_mode="MarkdownV2"
-            )
-            logger.warning(f"Attempt to close voting too early. Time since start: {time_since_start}")
-            return
-
-    # Пока проверяли администратора, /pidor уже мог подвести итоги.
-    context.db_session.refresh(context.game, with_for_update=True)
-    context.db_session.refresh(final_voting, with_for_update=True)
-    if final_voting.ended_at is not None:
-        await update.effective_chat.send_message(FINAL_VOTING_CLOSE_ERROR_NOT_ACTIVE, parse_mode="MarkdownV2")
-        return
-    results_message = _settle_final_voting(context, final_voting, current_dt)
-    context.db_session.commit()
-    await update.effective_chat.send_message(FINAL_VOTING_CLOSE_SUCCESS, parse_mode="MarkdownV2")
-    await _announce_final_voting(
-        update, context, final_voting, results_message + "\n\n" + _final_standings(context, cur_year),
-    )
 
 
 def _settle_final_voting(context: GECallbackContext, voting: FinalVoting, now: datetime) -> str:
@@ -2446,7 +2337,7 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
 @ensure_game
 async def handle_reroll_callback(update: Update, context: GECallbackContext):
     """Обработчик нажатия кнопки перевыбора."""
-    from bot.handlers.game.reroll_service import execute_reroll, reroll_winner_reward
+    from bot.handlers.game.reroll_service import execute_reroll, is_reroll_day, reroll_winner_reward
     from bot.handlers.game.result_keyboard_service import (
         REROLL_SPEC, build_result_keyboard, load_game_result, publication_time, require_current_action,
         safe_edit_reply_markup,
@@ -2491,8 +2382,14 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
         await query.answer("❌ Ошибка обработки запроса")
         return
 
-    result = await require_current_action(query, context, config, REROLL_SPEC, game_id, year, day, current_datetime())
+    now = current_datetime()
+    result = await require_current_action(query, context, config, REROLL_SPEC, game_id, year, day, now)
     if result is None:
+        return
+    if not is_reroll_day(year, day):
+        await query.answer(reroll_msgs['error_year_end'], show_alert=True)
+        keyboard = build_result_keyboard(result, config, publication_time(result, query.message.date), now)
+        await safe_edit_reply_markup(query.edit_message_reply_markup, keyboard)
         return
     if not result.reroll_available:
         await query.answer(reroll_msgs['error_already_used'], show_alert=True)

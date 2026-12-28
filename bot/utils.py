@@ -1,4 +1,3 @@
-import os
 from datetime import date, datetime
 from typing import Optional, Union
 
@@ -95,17 +94,3 @@ class ECallbackContext(ContextTypes.DEFAULT_TYPE):
     """Extended CallbackContext with additional fields"""
     db_session: Session
     tg_user: TGUser
-
-
-def get_allowed_final_voting_closers():
-    """
-    Получает список username пользователей, которые могут закрывать финальное голосование.
-
-    Returns:
-        List[str]: Список username или пустой список, если не задано
-    """
-    env = os.environ.get('ALLOWED_FINAL_VOTING_CLOSERS', '')
-    if env:
-        return [x.strip() for x in env.split(',') if x.strip()]
-    else:
-        return []
