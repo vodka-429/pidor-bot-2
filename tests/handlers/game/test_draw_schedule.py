@@ -954,8 +954,11 @@ async def test_final_vote_rejects_non_candidate_or_voter_without_wins(year_end):
     assert json.loads(voting.votes_data) == {}
 
 
-@pytest.mark.parametrize('failed_text', ['/pidor2026', r'TIE\-BREAKER', 'ПОБЕДИТЕЛЬ 2026 ГОДА'])
-async def test_tiebreaker_survives_failed_announcement_and_restart(year_end, failed_text):
+@pytest.mark.parametrize('failed_text', [
+    '/pidor2026', 'Сегодня день рождения', 'First stage', 'Second stage', 'Third stage',
+    'Следующий розыгрыш доступен', r'TIE\-BREAKER', 'ПОБЕДИТЕЛЬ 2026 ГОДА',
+])
+async def test_tiebreaker_survives_failed_announcement_and_restart(year_end, failed_text, mocker):
     from telegram.error import BadRequest
 
     env = year_end
@@ -963,6 +966,9 @@ async def test_tiebreaker_survives_failed_announcement_and_restart(year_end, fai
     env.clock.return_value += timedelta(days=2)
     env.choose.return_value.winner = env.players[1]
     today = env.clock.return_value.timetuple().tm_yday
+    env.choose.return_value.birthday_players = [env.players[0]]
+    for stage, text in ((stage1, 'First stage'), (stage2, 'Second stage'), (stage3, 'Third stage')):
+        mocker.patch.object(stage, 'phrases', [text])
     env.chat.send_message.reset_mock()
     delivered = []
 
@@ -976,6 +982,10 @@ async def test_tiebreaker_survives_failed_announcement_and_restart(year_end, fai
     await pidor_cmd(env.update, env.context)
     assert any(failed_text in call.args[0] for call in env.chat.send_message.await_args_list)
     assert any('Таблица за' in text for text in delivered)
+    if failed_text == 'Следующий розыгрыш доступен':
+        assert any('пидор дня' in text and env.players[1].username in text for text in delivered)
+    else:
+        assert any('Следующий розыгрыш доступен' in text for text in delivered)
     if 'ПОБЕДИТЕЛЬ' not in failed_text:
         assert any('ПОБЕДИТЕЛЬ 2026 ГОДА' in text for text in delivered)
 
@@ -1039,8 +1049,10 @@ async def test_tiebreaker_reward_error_rolls_back_vote_and_daily_draw(year_end, 
 
 
 @pytest.mark.parametrize('year,scheduled', [(2026, True), (2028, False)])
-async def test_tiebreaker_is_durable_before_first_announcement_without_voting(year_end, year, scheduled):
+@pytest.mark.parametrize('outage', [False, True], ids=['interrupted', 'telegram-down'])
+async def test_tiebreaker_is_durable_before_first_announcement_without_voting(year_end, year, scheduled, outage):
     from asyncio import CancelledError
+    from telegram.error import NetworkError
 
     env = year_end
     env.config.constants.random_start_enabled = scheduled
@@ -1048,11 +1060,16 @@ async def test_tiebreaker_is_durable_before_first_announcement_without_voting(ye
     day = env.clock.return_value.timetuple().tm_yday
     env.session.add(GameResult(game_id=env.game.id, winner_id=env.players[1].id, year=year, day=day - 1))
     env.session.commit()
-    # Процесс остановился на первом сообщении после коммита, до объявления ничьей.
-    env.chat.send_message.side_effect = CancelledError()
-    with pytest.raises(CancelledError):
+    if outage:
+        env.chat.send_message.side_effect = NetworkError('Telegram unavailable')
         await pidor_cmd(env.update, env.context)
-    assert f'/pidor{year}' in env.chat.send_message.await_args.args[0]
+        assert any('ПОБЕДИТЕЛЬ' in call.args[0] for call in env.chat.send_message.await_args_list)
+    else:
+        # Процесс остановился на первом сообщении после коммита, до объявления ничьей.
+        env.chat.send_message.side_effect = CancelledError()
+        with pytest.raises(CancelledError):
+            await pidor_cmd(env.update, env.context)
+    assert f'/pidor{year}' in env.chat.send_message.await_args_list[0].args[0]
     env.session.rollback()
     with Session(env.engine) as restarted:
         results = restarted.exec(select(GameResult).order_by(GameResult.day)).all()

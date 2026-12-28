@@ -122,14 +122,15 @@ def settle_tiebreaker(context: GECallbackContext, year: int, config: ChatConfig)
     )
 
 
-async def _send_year_message(update: Update, message: str) -> bool:
-    """Ошибка одного анонса не должна отменять следующие сообщения с итогами."""
+async def _send_draw_notice(update: Update, message: str, *, delay: float = 0, **kwargs) -> None:
+    """Сбой отдельной реплики после коммита не должен мешать публикации результатов."""
     try:
-        await update.effective_chat.send_message(message, parse_mode="MarkdownV2")
+        await update.effective_chat.send_message(message, **kwargs)
     except TelegramError:
-        logger.exception("Could not send year-end message in chat %s", update.effective_chat.id)
-        return False
-    return True
+        logger.exception("Could not send draw notice in chat %s", update.effective_chat.id)
+        return
+    if delay:
+        await asyncio.sleep(delay)
 
 
 async def _announce_tiebreaker(update: Update, result: YearTiebreaker, year: int, config: ChatConfig):
@@ -138,11 +139,13 @@ async def _announce_tiebreaker(update: Update, result: YearTiebreaker, year: int
     announcement = TIEBREAKER_ANNOUNCEMENT.format(
         count=len(result.leader_names), leaders=', '.join(escape_markdown2(name) for name in result.leader_names),
     )
-    if await _send_year_message(update, announcement):
-        await asyncio.sleep(config.constants.game_result_time_delay)
-    await _send_year_message(update, TIEBREAKER_RESULT.format(
-        year=year, username=escape_markdown2(result.winner_name),
-    ))
+    await _send_draw_notice(
+        update, announcement, parse_mode="MarkdownV2", delay=config.constants.game_result_time_delay,
+    )
+    await _send_draw_notice(
+        update, TIEBREAKER_RESULT.format(year=year, username=escape_markdown2(result.winner_name)),
+        parse_mode="MarkdownV2",
+    )
 
 
 async def send_result_with_reroll_button(
@@ -559,17 +562,12 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             except TelegramError:
                 logger.exception("Could not announce final vote in game %s", context.game.id)
 
+        delay = config.constants.game_result_time_delay
         if immunity_message:
-            try:
-                await update.effective_chat.send_message(immunity_message, parse_mode="HTML")
-            except TelegramError:
-                logger.exception("Could not announce immunity in game %s", context.game.id)
-            else:
-                await asyncio.sleep(config.constants.game_result_time_delay)
+            await _send_draw_notice(update, immunity_message, parse_mode="HTML", delay=delay)
 
         if last_day:
-            logger.debug("Sending year results announcement")
-            await _send_year_message(update, YEAR_RESULTS_ANNOUNCEMENT.format(year=cur_year))
+            await _send_draw_notice(update, YEAR_RESULTS_ANNOUNCEMENT.format(year=cur_year), parse_mode="MarkdownV2")
 
         # Анонс именинников (если есть и фича включена)
         if selection_result.birthday_players:
@@ -581,11 +579,9 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             template = (BIRTHDAY_ANNOUNCEMENT_SINGLE
                         if len(selection_result.birthday_players) == 1
                         else BIRTHDAY_ANNOUNCEMENT_MULTIPLE)
-            await update.effective_chat.send_message(
-                template.format(names=names, mult=birthday_multiplier),
-                parse_mode="HTML"
+            await _send_draw_notice(
+                update, template.format(names=names, mult=birthday_multiplier), parse_mode="HTML", delay=delay,
             )
-            await asyncio.sleep(config.constants.game_result_time_delay)
 
         # Вращение рулетки: до объявления пидора дня
         if roulette_spin is not None:
@@ -600,21 +596,15 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
             if not roulette_spin.empty:
                 await asyncio.sleep(config.constants.game_result_time_delay)
 
-        logger.debug("Sending stage 1 message")
         if scheduled and update.message.is_from_offline is True:
-            await update.effective_chat.send_message(
-                "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>",
-                parse_mode="HTML",
+            await _send_draw_notice(
+                update, "🚨 <b>ОТЛОЖЕНКУ КИДАЮТ ПИДОРЫ!</b>", parse_mode="HTML", delay=delay,
             )
         else:
-            await update.effective_chat.send_message(random.choice(stage1.phrases))
-        await asyncio.sleep(config.constants.game_result_time_delay)
-        logger.debug("Sending stage 2 message")
-        await update.effective_chat.send_message(random.choice(stage2.phrases))
-        await asyncio.sleep(config.constants.game_result_time_delay)
-        logger.debug("Sending stage 3 message")
-        await update.effective_chat.send_message(random.choice(stage3.phrases))
-        await asyncio.sleep(config.constants.game_result_time_delay)
+            await _send_draw_notice(update, random.choice(stage1.phrases), delay=delay)
+        for stage in (stage2, stage3):
+            await _send_draw_notice(update, random.choice(stage.phrases), delay=delay)
+
         logger.debug("Sending stage 4 message")
         from bot.handlers.game.economy_pilot_service import get_custom_victory_message
         stage4_message = get_custom_victory_message(
@@ -690,14 +680,24 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         # Отправляем финальное сообщение с кнопкой перевыбора
         if scheduled:
             stage4_message += "\n\n" + format_next_draw(context.game.next_draw_at)
-        await send_result_with_reroll_button(update, context, stage4_message, cur_year, cur_day)
+        try:
+            await send_result_with_reroll_button(update, context, stage4_message, cur_year, cur_day)
+        except TelegramError:
+            if tiebreaker is None:
+                raise
+            # При ничьей сообщаем, кто выиграл день, и продолжаем объявление итогов года.
+            logger.exception("Could not publish detailed December 31 result in game %s", context.game.id)
+            await _send_draw_notice(
+                update, CURRENT_DAY_GAME_RESULT.format(username=escape_markdown2(winner.full_username())),
+                parse_mode="MarkdownV2",
+            )
 
         # Сообщение о свопе монет (если сработал)
         if coin_swap:
             from html import escape as html_escape
             rich_user, winner_before, rich_coins, delta = coin_swap
-            await update.effective_chat.send_message(
-                COIN_SWAP_MESSAGE.format(
+            await _send_draw_notice(
+                update, COIN_SWAP_MESSAGE.format(
                     poor_name=html_escape(winner.full_username()),
                     rich_name=html_escape(rich_user.full_username()),
                     poor_before=winner_before,
@@ -737,13 +737,13 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                         creator_name = creator.full_username() if creator else "?"
                         lines.append(f"• «{tot.title}» (от {creator_name})")
                     notify_text = f"⚠️ {len(expired_tots)} тотализатора(-ов) ожидают завершения:\n" + "\n".join(lines)
-                await update.effective_chat.send_message(notify_text, parse_mode="HTML")
+                await _send_draw_notice(update, notify_text, parse_mode="HTML")
 
         if tiebreaker is not None:
             await _announce_tiebreaker(update, tiebreaker, cur_year, config)
 
         if voting is not None:
-            await _send_year_message(update, _final_standings(context, cur_year))
+            await _send_draw_notice(update, _final_standings(context, cur_year), parse_mode="MarkdownV2")
 
 
 async def pidorules_cmd(update: Update, _context: CallbackContext):
