@@ -529,6 +529,36 @@ def test_open_same_day_before_draw(env):
         True, "success", (YEAR, TODAY_DAY))
 
 
+@pytest.mark.parametrize("with_bet", [False, True])
+def test_table_spun_on_first_draw_does_not_spend_its_new_limit(env, with_bet):
+    session, game, players, holder = env
+    holder["config"] = _config(roulette_same_day=True)
+    ok, _, early = open_table(session, game.id, players[0].id, TODAY, NOW - timedelta(minutes=5))
+    assert ok
+    if with_bet:
+        assert _bet(session, game, players[0], early, "red")[0]
+    _result(session, game, players, created_at=NOW)
+    assert _spin(session, game, 11, day=TODAY_DAY).empty == (not with_bet)
+    for source in (None, (YEAR, TODAY_DAY)):
+        assert can_open_table(
+            session, game.id, TODAY, holder["config"].constants, NOW, expected_draw=source,
+        ) == (True, "success", (YEAR, TODAY_DAY))
+    assert open_table(session, game.id, players[1].id, TODAY, NOW)[0]
+    assert open_table(session, game.id, players[2].id, TODAY, NOW)[:2] == (False, "already_open")
+
+
+def test_same_day_does_not_bypass_configured_deadline_at_midnight(env):
+    session, game, players, holder = env
+    holder["config"] = _config(roulette_same_day=True, roulette_open_window_minutes=60)
+    _result(session, game, players, created_at=NOW)
+    tomorrow = TODAY + timedelta(days=1)
+    for source in ((YEAR, TODAY_DAY), None):
+        assert can_open_table(
+            session, game.id, tomorrow, holder["config"].constants,
+            NOW + timedelta(hours=1), expected_draw=source,
+        )[:2] == (False, "window_closed")
+
+
 def test_same_day_after_draw_opens_until_next_draw(env):
     session, game, players, holder = env
     holder["config"] = _config(roulette_same_day=True)

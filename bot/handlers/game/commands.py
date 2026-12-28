@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, null, text
 from sqlmodel import select
 from telegram import Update
+from telegram.error import TelegramError
 from telegram.ext import CallbackContext
 
 from bot.app.models import Game, GamePlayer, TGUser, GameResult, FinalVoting, KVItem
@@ -2593,8 +2594,12 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
         context.tg_user.id, players, drawn_on.date(), immunity_enabled, excluded_ids=excluded_ids
     )
 
-    # Отправляем уведомление о перевыборе
-    await query.answer(reroll_msgs['success_notification'], show_alert=True)
+    # Оплата и новый победитель уже сохранены. Сбой всплывающего уведомления
+    # не должен прервать публикацию результата с кнопками.
+    try:
+        await query.answer(reroll_msgs['success_notification'], show_alert=True)
+    except TelegramError as error:
+        logger.warning("Could not acknowledge reroll in game %s: %s", game_id, error)
 
     # При доступном казино переносим живые кнопки к новому результату.
     try:

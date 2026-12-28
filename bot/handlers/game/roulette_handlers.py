@@ -231,6 +231,11 @@ async def _refresh_result_after_open(context, config, table, query=None) -> None
         result = load_game_result(context.db_session, table.game_id, table.opened_year, table.opened_day)
         if result is None or (query is None and not result.reroll_message_id):
             return
+        if query is not None and result.reroll_message_id and query.message.message_id != result.reroll_message_id:
+            # Под исходным сообщением могла сохраниться кнопка того же розыгрыша.
+            # Остальные действия должны остаться только под итогом перевыборов.
+            await safe_edit_reply_markup(query.edit_message_reply_markup, None)
+            query = None
         sent_at = publication_time(result, query.message.date if query is not None else None)
         keyboard = build_result_keyboard(result, config, sent_at, current_datetime())
         if query is not None:

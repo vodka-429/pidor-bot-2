@@ -222,36 +222,38 @@ def can_open_table(
 ) -> Tuple[bool, str, Optional[Tuple[int, int]]]:
     """
     Можно ли открыть стол. Возвращает (ok, reason, (year, day) игрового дня стола).
-    Кнопка привязана к розыгрышу, команда работает с последним доступным столом.
+    Команда и кнопка используют последний основной розыгрыш. Кнопка дополнительно
+    проверяет, что её результат ещё актуален.
     Причины: already_open, window_closed, stale_draw, table_limit.
     """
     if get_open_table(db_session, game_id) is not None:
         return False, "already_open", None
 
     latest = latest_draw(db_session, game_id)
-    draw = (latest.year, latest.day) if latest is not None else None
-    today_key = (today.year, _day_of_year(today))
-    if expected_draw is not None and draw is not None and expected_draw != draw:
-        return False, "stale_draw", None
-    if constants.roulette_same_day and expected_draw is None and draw != today_key:
-        # В тестовом чате команда может открыть стол ещё до первого розыгрыша дня.
-        target = today_key
-    else:
-        if latest is None:
+    if latest is None:
+        # До первого основного розыгрыша в тестовом чате доступна только команда.
+        if not constants.roulette_same_day or expected_draw is not None:
             return False, "window_closed", None
+        target = (today.year, _day_of_year(today))
+    else:
+        target = (latest.year, latest.day)
+        if expected_draw is not None and expected_draw != target:
+            return False, "stale_draw", None
         deadline = roulette_deadline(constants, latest.created_at)
         if deadline is not None and as_utc(now_utc or datetime.utcnow()) >= deadline:
             return False, "window_closed", None
-        target = draw
 
-    opened = db_session.exec(
-        select(RouletteTable.id).where(
+    spins = db_session.exec(
+        select(RouletteTable.spin_year, RouletteTable.spin_day).where(
             RouletteTable.game_id == game_id,
             RouletteTable.opened_year == target[0],
             RouletteTable.opened_day == target[1],
         )
     ).all()
-    if len(opened) >= constants.roulette_tables_per_day:
+    # Стол, закрытый самим этим розыгрышем, был открыт до него. Это возможно
+    # при первом /pidor и у столов, открытых старой версией в тестовом чате.
+    used = sum((year, day) != target for year, day in spins)
+    if used >= constants.roulette_tables_per_day:
         return False, "table_limit", None
     return True, "success", target
 

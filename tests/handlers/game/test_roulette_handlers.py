@@ -24,7 +24,7 @@ from bot.handlers.game import commands, roulette_handlers as rh
 from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.result_keyboard_service import refresh_result_keyboard_after
-from bot.handlers.game.roulette_service import SpinResult
+from bot.handlers.game.roulette_service import SpinResult, spin_open_table
 from bot.handlers.game.selection_service import SelectionResult
 from bot.handlers.game.text_static import (
     ROULETTE_ERROR_DISABLED,
@@ -269,8 +269,10 @@ async def test_roulette_cmd_opens_table_sends_and_pins(env):
 
 
 @pytest.mark.parametrize("by_button", [True, False])
-async def test_open_late_after_night_draw_and_keep_one_table(env, by_button):
-    session, game, players, _ = env
+@pytest.mark.parametrize("same_day", [False, True])
+async def test_open_late_after_night_draw_and_keep_one_table(env, by_button, same_day):
+    session, game, players, holder = env
+    holder["config"] = _config(roulette_same_day=same_day)
     drawn = NOW - timedelta(hours=26)
     year, day = drawn.year, drawn.timetuple().tm_yday
     result = GameResult(
@@ -299,6 +301,28 @@ async def test_open_late_after_night_draw_and_keep_one_table(env, by_button):
     await rh.roulette_cmd(_command_update(), context)
     assert bot.send_message.await_count == 2
     assert session.exec(select(RouletteTable)).one().id == table.id
+
+    # Оба способа входа оставляют следующему розыгрышу его собственный стол.
+    next_day = NOW.timetuple().tm_yday
+    next_result = GameResult(
+        game_id=game.id, winner_id=players[1].id, year=NOW.year, day=next_day,
+        created_at=NOW.replace(tzinfo=None), reroll_message_id=402,
+    )
+    session.add(next_result)
+    assert spin_open_table(session, game.id, NOW.year, next_day, NOW.year).empty
+    session.commit()
+    keyboard = rh.build_result_keyboard(next_result, holder["config"], NOW, NOW)
+    next_code = rh.open_callback_data(game.id, NOW.year, next_day)
+    assert next_code in [b.callback_data for row in keyboard.inline_keyboard for b in row]
+    if by_button:
+        await rh.roulette_cmd(_command_update(), context)
+    else:
+        new_update, new_query = _callback_update(next_code)
+        new_query.message.message_id = 402
+        await rh.handle_roulette_open_callback(new_update, context)
+    next_table = session.exec(select(RouletteTable).where(RouletteTable.status == "open")).one()
+    assert next_table.id != table.id
+    assert (next_table.opened_year, next_table.opened_day) == (NOW.year, next_day)
 
 
 async def test_stale_button_cannot_open_another_draw(env):
@@ -371,11 +395,12 @@ async def test_open_from_command_keeps_short_buttons_until_publication_timeout(e
     ]
 
 
-@pytest.mark.parametrize("new_year", [False, True])
-async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it(env, mocker, new_year):
+@pytest.mark.parametrize("case", ["regular", "new_year", "expired_query"])
+async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it(env, mocker, case):
     from bot.handlers.game.draw_schedule_service import MOSCOW_TZ
 
     session, game, players, holder = env
+    new_year = case == "new_year"
     drawn = NOW.replace(month=12, day=31, hour=20, minute=59) if new_year else NOW - timedelta(minutes=1)
     now = drawn + timedelta(minutes=2)
     rh.current_datetime.return_value = now
@@ -402,8 +427,12 @@ async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it
     query.message = SimpleNamespace(message_id=401, date=drawn)
     query.from_user = SimpleNamespace(id=players[0].tg_id)
     update.effective_chat.send_message.return_value = SimpleNamespace(message_id=402, date=now)
+    if case == "expired_query":
+        query.answer.side_effect = BadRequest("Query is too old")
     await commands.handle_reroll_callback(update, context)
 
+    assert get_balance(session, game.id, players[0].id) == 100 - config.constants.reroll_price
+    update.effective_chat.send_message.assert_awaited_once()
     assert choose.call_args.args[3] == drawn.astimezone(MOSCOW_TZ).date()
     assert choose.call_args.args[4] is (not new_year)
     announcement = update.effective_chat.send_message.await_args
@@ -440,6 +469,28 @@ async def test_reroll_moves_casino_to_latest_result_and_short_timer_preserves_it
     await rh.handle_roulette_open_callback(update, context)
     query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
     assert session.exec(select(RouletteTable)).one().opened_day == day
+
+
+async def test_casino_from_surviving_original_button_refreshes_the_reroll_announcement(env):
+    session, game, players, _ = env
+    _fresh_result(session, game, players)
+    result = session.exec(select(GameResult)).one()
+    result.original_winner_id = players[1].id
+    result.reroll_available = False
+    result.reroll_message_id = 402
+    result.result_sent_at = NOW.replace(tzinfo=None)
+    session.commit()
+    bot = _bot()
+    update, query = _callback_update(rh.open_callback_data(game.id, result.year, result.day))
+    query.message.message_id = 401
+    await rh.handle_roulette_open_callback(update, _context(session, bot, players[0]))
+    assert session.exec(select(RouletteTable)).one().message_id == 500
+    query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+    edit = bot.edit_message_reply_markup.await_args.kwargs
+    assert edit["message_id"] == 402
+    assert [b.callback_data for row in edit["reply_markup"].inline_keyboard for b in row] == [
+        f"givecoins_{game.id}_{result.year}_{result.day}_{result.winner_id}",
+    ]
 
 
 async def test_next_draw_retires_unused_button_even_after_a_break(env, mocker):
