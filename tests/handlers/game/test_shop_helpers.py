@@ -350,12 +350,14 @@ def test_format_shop_help_message_lists_every_enabled_item():
 
 @pytest.mark.unit
 def test_format_shop_help_message_includes_pilot_items(mocker):
+    mocker.patch('bot.handlers.game.cbr_service.calculate_commission_percent', return_value=14.0)
     config = MagicMock()
     config.constants = GameConstants(
         totalizator_enabled=True,
         coin_rain_enabled=True,
         custom_phrase_enabled=True,
         telegram_title_enabled=True,
+        jail_enabled=True,
     )
     mocker.patch('bot.handlers.game.shop_service.get_config', return_value=config)
 
@@ -366,6 +368,10 @@ def test_format_shop_help_message_includes_pilot_items(mocker):
     assert "один дождь от игрока и 3 на чат" in result
     assert "<b>✍️ Победная фраза</b> — <b>40 🪙</b>" in result
     assert "<b>🏷 Telegram-титул</b> — <b>80 🪙</b>" in result
+    assert "<b>🚓 Участок</b>" in result
+    jail = result.split("<b>🚓 Участок</b>")[1].split("\n\n")[0].lower()
+    assert "между основными розыгрышами" in jail
+    assert "раз в день" not in jail
     assert "Функция в тестовом режиме" in result
 
 

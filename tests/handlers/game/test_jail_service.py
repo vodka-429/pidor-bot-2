@@ -595,6 +595,23 @@ def test_only_overdue_and_not_frozen_debtor_can_be_jailed(db):
     assert _jail(db, db.players[2], "credit") == "no_reason"
 
 
+def test_fully_paid_legacy_loan_cannot_consume_the_arrest(db):
+    officer, player = db.players[:2]
+    _officer(db, officer)
+    credit = _overdue(db, player)
+    draw = jail_service.available_officer_draw(db.session, db.game.id)
+    case = (credit.id, draw.year, draw.day)
+    credit.principal_paid = credit.principal
+    credit.interest_paid = credit.interest
+    db.session.commit()
+    assert get_action_block(db.session, db.game.id, player.id, "overdue") is None
+    assert jail_service.jail_player(
+        db.session, db.game.id, officer.id, player.id, "credit", TODAY, NOW, expected_case=case,
+    )[:2] == (False, "stale_case")
+    assert jail_service.get_jail_candidates(db.session, db.game.id, TODAY, NOW) == []
+    assert jail_service.available_officer_draw(db.session, db.game.id).id == draw.id
+
+
 def test_expired_unreleased_sentence_does_not_block_new_one(db):
     officer, challenger, target = db.players[:3]
     _officer(db, officer)

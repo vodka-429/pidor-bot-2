@@ -228,7 +228,9 @@ def is_skipping_day(
 def get_jail_candidates(
     db_session, game_id: int, today: date, now_utc: Optional[datetime] = None
 ) -> List[Candidate]:
-    """Кого участковый может посадить сегодня: зачинщики дуэлей и должники с просрочкой."""
+    """Доступные основания для посадки за дуэль или просроченный долг."""
+    from bot.handlers.game.credit_service import get_debt_left
+
     c = _constants(db_session, game_id)
     if not c.jail_enabled:
         return []
@@ -268,7 +270,7 @@ def get_jail_candidates(
     ).all()
     cooldown_start = today - timedelta(days=c.jail_debtor_cooldown_days)
     for credit in credits:
-        if not _fits(credit.user_id):
+        if get_debt_left(credit) <= 0 or not _fits(credit.user_id):
             continue
         recent = db_session.exec(
             select(JailSentence).where(
