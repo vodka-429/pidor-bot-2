@@ -41,6 +41,15 @@ def test_build_player_table_multiple_players(sample_players):
 
 
 @pytest.mark.unit
+def test_build_player_table_keeps_sequential_ranks_by_default(sample_players):
+    first, second, third = sample_players
+    rows = build_player_table([(first, 5), (second, 5), (third, 3)], {second.id}).splitlines()
+    assert rows[0].startswith(r'*1\.* player1')
+    assert rows[1].startswith(r'*2\.* player2') and 'вышел' in rows[1]
+    assert rows[2].startswith(r'*3\.* player3')
+
+
+@pytest.mark.unit
 def test_build_player_table_escapes_markdown(mock_tg_user):
     """Test that special markdown characters are escaped."""
     # Set username with special characters that need escaping

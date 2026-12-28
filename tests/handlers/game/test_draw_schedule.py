@@ -13,6 +13,7 @@ from bot.app.models import (
 from bot.handlers.game import selection_service
 from bot.handlers.game.commands import (
     handle_final_voting_open_callback, handle_vote_callback, pidor_cmd, pidorfinalstatus_cmd,
+    pidoryearresults_cmd,
 )
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.draw_schedule_service import (
@@ -674,6 +675,12 @@ async def test_final_vote_31_fallback_precedes_year_tiebreaker(year_end):
     env = year_end
     await _open_ballot(env, await _draw_december_29(env))
     env.clock.return_value += timedelta(days=2)
+    year = env.clock.return_value.year
+    env.update.effective_message = SimpleNamespace(text=f'/pidor{year}')
+    await pidoryearresults_cmd(env.update, env.context)
+    assert env.chat.send_message.await_args.args[0].startswith(f'*Лидер {year} года* — player1')
+    assert env.session.exec(select(FinalVoting)).one().ended_at is None
+
     env.choose.return_value.winner = env.players[1]
     env.chat.send_message.reset_mock()
     await pidor_cmd(env.update, env.context)
@@ -684,6 +691,12 @@ async def test_final_vote_31_fallback_precedes_year_tiebreaker(year_end):
     today = env.clock.return_value.timetuple().tm_yday
     days = set(env.session.exec(select(GameResult.day)).all())
     assert 1 in days and today - 1 not in days and today + 1 in days
+
+    extra = env.session.exec(select(GameResult).where(GameResult.day == today + 1)).one()
+    await pidoryearresults_cmd(env.update, env.context)
+    report = env.chat.send_message.await_args.args[0]
+    assert report.startswith(rf'*Пидор {year} года* — {extra.winner.full_username()}\!')
+    assert f'{extra.winner.full_username()} — 183' in report
 
 
 async def test_final_vote_stays_open_on_skipped_or_failed_draw(year_end, mocker):
