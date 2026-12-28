@@ -440,6 +440,10 @@ def buy_immunity(db_session, game_id: int, buyer_id: int, target_id: int, year: 
         logger.debug(f"Immunity disabled for game {game_id}")
         return False, "feature_disabled", 0
 
+    from bot.handlers.game.game_effects_service import is_immunity_available_tomorrow
+    if not is_immunity_available_tomorrow(current_date):
+        return False, "year_end", 0
+
     buyer_effect = get_or_create_player_effects(db_session, game_id, buyer_id)
 
     # Проверяем кулдаун на покупателе (дней с последнего использования)

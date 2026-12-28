@@ -1743,6 +1743,7 @@ async def pidorshop_cmd(update: Update, context: GECallbackContext):
 @ensure_game
 async def handle_shop_immunity_callback(update: Update, context: GECallbackContext):
     """Обработчик нажатия кнопки защиты — показывает выбор игрока"""
+    from bot.handlers.game.game_effects_service import is_immunity_available_tomorrow
     from bot.handlers.game.shop_helpers import parse_shop_callback_data, create_double_chance_keyboard
     from bot.handlers.game.text_static import SHOP_ERROR_NOT_YOUR_SHOP, get_immunity_messages
     from bot.handlers.game.config import get_config
@@ -1769,6 +1770,10 @@ async def handle_shop_immunity_callback(update: Update, context: GECallbackConte
 
     config = get_config(update.effective_chat.id)
     immunity_msgs = get_immunity_messages(config)
+
+    if not is_immunity_available_tomorrow(current_datetime().date()):
+        await query.answer(immunity_msgs['error_year_end'], show_alert=True)
+        return
 
     players = get_active_players(context.db_session, context.game.id)
 
@@ -1871,6 +1876,8 @@ async def handle_shop_immunity_target_callback(update: Update, context: GECallba
             await query.edit_message_text(text=response_text, parse_mode="MarkdownV2")
         except Exception as e:
             logger.error(f"Failed to update message: {e}")
+    elif message == "year_end":
+        await query.answer(immunity_msgs['error_year_end'], show_alert=True)
     else:
         if message == "insufficient_funds":
             balance = get_balance(context.db_session, context.game.id, context.tg_user.id)
