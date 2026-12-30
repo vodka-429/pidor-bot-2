@@ -167,7 +167,7 @@ def process_purchase(db_session, game_id: int, user_id: int, price: int, year: i
 
     # Зеку и должнику с просрочкой покупки закрыты
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, user_id, "overdue")
+    block = get_action_block(db_session, game_id, user_id)
     if block is not None:
         return False, block, 0
 

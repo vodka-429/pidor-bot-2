@@ -2429,7 +2429,7 @@ async def handle_reroll_callback(update: Update, context: GECallbackContext):
         return
 
     from bot.handlers.game.credit_service import get_action_block, get_block_text
-    block = get_action_block(context.db_session, game_id, context.tg_user.id, "overdue")
+    block = get_action_block(context.db_session, game_id, context.tg_user.id)
     if block is not None:
         await query.answer(get_block_text(block), show_alert=True)
         return
@@ -2712,7 +2712,7 @@ async def handle_shop_transfer_callback(update: Update, context: GECallbackConte
         return
 
     from bot.handlers.game.credit_service import get_action_block, get_block_text
-    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id)
     if block is not None:
         await query.answer(get_block_text(block), show_alert=True)
         return
@@ -2786,7 +2786,7 @@ async def handle_shop_transfer_select_callback(update: Update, context: GECallba
         await query.answer(SHOP_ERROR_NOT_YOUR_SHOP, show_alert=True)
         return
 
-    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id)
     if block is not None:
         await query.answer(get_block_text(block), show_alert=True)
         return
@@ -2883,7 +2883,7 @@ async def handle_shop_transfer_amount_callback(update: Update, context: GECallba
     # Проверяем кулдаун (по year+day)
     can_do, error = can_transfer(context.db_session, context.game.id, context.tg_user.id, cur_year, cur_day)
     if not can_do:
-        if error in ("credit_open", "jailed"):
+        if error in ("credit_overdue", "jailed"):
             from bot.handlers.game.credit_service import get_block_text
             await query.answer(get_block_text(error), show_alert=True)
         elif error == "already_transferred_today":
@@ -3379,7 +3379,7 @@ async def handle_shop_toast_callback(update: Update, context: GECallbackContext)
     toast_msgs = get_toast_messages(config)
 
     from bot.handlers.game.credit_service import get_action_block, get_block_text
-    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id)
     if block is not None:
         await query.answer(get_block_text(block), show_alert=True)
         return
@@ -3453,7 +3453,7 @@ async def handle_shop_toast_select_callback(update: Update, context: GECallbackC
     toast_msgs = get_toast_messages(config)
 
     from bot.handlers.game.credit_service import get_action_block, get_block_text
-    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id)
     if block is not None:
         await query.answer(get_block_text(block), show_alert=True)
         return
@@ -3650,7 +3650,7 @@ async def handle_tot_create_callback(update: Update, context: GECallbackContext)
         return
 
     from bot.handlers.game.credit_service import get_action_block, get_block_text
-    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id)
     if block is not None:
         await query.answer(get_block_text(block), show_alert=True)
         return
@@ -3936,7 +3936,7 @@ async def handle_tot_bet_callback(update: Update, context: GECallbackContext):
         return
 
     from bot.handlers.game.credit_service import get_action_block, get_block_text
-    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id)
     if block is not None:
         await query.answer(get_block_text(block), show_alert=True)
         return
@@ -4015,7 +4015,7 @@ async def handle_totalizator_creation_text(update: Update, context: GECallbackCo
         return
 
     from bot.handlers.game.credit_service import get_action_block, get_block_text
-    block = get_action_block(context.db_session, context.game.id, context.tg_user.id, "open")
+    block = get_action_block(context.db_session, context.game.id, context.tg_user.id)
     if block is not None:
         _delete_totalizator_creation_state(context.db_session, kv_item)
         await update.message.reply_text(get_block_text(block))

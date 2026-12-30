@@ -286,7 +286,7 @@ def get_challenger_block(db_session, game_id: int, user_id: int) -> Optional[str
     """Проверка роли вызывающего для всех экранов и самой покупки."""
     from bot.handlers.game.credit_service import get_action_block
 
-    block = get_action_block(db_session, game_id, user_id, "overdue")
+    block = get_action_block(db_session, game_id, user_id)
     if block is not None:
         return block
     officer = jail_service.get_officer(db_session, game_id)

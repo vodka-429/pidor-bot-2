@@ -278,7 +278,7 @@ def open_table(
         return False, "not_registered", None
 
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, user_id, "overdue")
+    block = get_action_block(db_session, game_id, user_id)
     if block is not None:
         return False, block, None
 
@@ -349,7 +349,7 @@ def place_bet(
     if not _is_active_player(db_session, game_id, user_id):
         return False, "not_registered", None
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, user_id, "overdue")
+    block = get_action_block(db_session, game_id, user_id)
     if block is not None:
         return False, block, None
 

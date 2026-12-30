@@ -212,7 +212,7 @@ def execute_coin_rain(
     db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
 
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, buyer_id, "open")
+    block = get_action_block(db_session, game_id, buyer_id)
     if block is not None:
         return False, block, [], 0
 

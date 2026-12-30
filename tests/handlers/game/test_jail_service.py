@@ -221,7 +221,7 @@ def test_disabled_flag_frees_everyone(db):
     db.config.constants.jail_enabled = False
 
     assert jail_service.get_active_sentence(db.session, db.game.id, db.players[1].id) is None
-    assert get_action_block(db.session, db.game.id, db.players[1].id, "open") is None
+    assert get_action_block(db.session, db.game.id, db.players[1].id) is None
 
 
 def test_all_jailed_play(db):
@@ -649,7 +649,7 @@ def test_fully_paid_legacy_loan_cannot_consume_the_arrest(db):
     credit.principal_paid = credit.principal
     credit.interest_paid = credit.interest
     db.session.commit()
-    assert get_action_block(db.session, db.game.id, player.id, "overdue") is None
+    assert get_action_block(db.session, db.game.id, player.id) is None
     assert jail_service.jail_player(
         db.session, db.game.id, officer.id, player.id, "credit", TODAY, NOW, expected_case=case,
     )[:2] == (False, "stale_case")

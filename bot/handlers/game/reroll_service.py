@@ -124,7 +124,7 @@ def execute_reroll(
         raise ValueError("Reroll is disabled for this chat")
 
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, initiator_id, "overdue")
+    block = get_action_block(db_session, game_id, initiator_id)
     if block == "credit_overdue":
         raise ValueError("Reroll is not allowed with an overdue credit")
     if block is not None:

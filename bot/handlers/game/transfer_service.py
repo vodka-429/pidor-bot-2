@@ -73,10 +73,10 @@ def can_transfer(db_session, game_id: int, sender_id: int, year: int, day: int) 
 
     Returns:
         Кортеж (can_transfer, error_message)
-        error_message может быть: "ok", "jailed", "credit_open" или "already_transferred_today"
+        error_message может быть: "ok", "jailed", "credit_overdue" или "already_transferred_today"
     """
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, sender_id, "open")
+    block = get_action_block(db_session, game_id, sender_id)
     if block is not None:
         return False, block
 
@@ -159,7 +159,7 @@ def execute_transfer(
         raise ValueError("Cannot transfer to yourself")
 
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, sender_id, "open")
+    block = get_action_block(db_session, game_id, sender_id)
     if block is not None:
         raise ValueError(f"Transfer is not allowed: {block}")
 
