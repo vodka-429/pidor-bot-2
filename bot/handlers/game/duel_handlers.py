@@ -31,6 +31,7 @@ from bot.handlers.game.duel_service import (
 )
 from bot.handlers.game.jail_service import get_jailed_user_ids
 from bot.handlers.game.membership_service import get_active_players
+from bot.handlers.game.result_delivery import deliver_result
 from bot.handlers.game.shop_helpers import format_date_readable
 from bot.handlers.game.text_static import (
     ACHIEVEMENT_EARNED_NO_REWARD_TEMPLATE,
@@ -314,7 +315,8 @@ async def handle_shop_duel_stake_callback(update: Update, context: ECallbackCont
         )
         return
 
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         DUEL_ANNOUNCEMENT.format(
             challenger=html_escape(context.tg_user.full_username()),
             target=html_escape(target.full_username() if target is not None else "?"),
@@ -323,8 +325,8 @@ async def handle_shop_duel_stake_callback(update: Update, context: ECallbackCont
             kx=duel.target_stake,
         ),
         parse_mode="HTML",
+        toast="🥊 Вызов брошен!",
     )
-    await query.answer("🥊 Вызов брошен!")
 
 
 @ensure_game
@@ -412,5 +414,4 @@ async def handle_shop_police_confirm_callback(update: Update, context: ECallback
                 username=caller_name,
                 name=html_escape(achievement_data['name']),
             )
-    await query.edit_message_text(text, parse_mode="HTML")
-    await query.answer("🚔 Менты выехали!")
+    await deliver_result(update, text, parse_mode="HTML", toast="🚔 Менты выехали!")

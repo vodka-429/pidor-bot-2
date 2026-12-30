@@ -319,6 +319,10 @@ def get_double_chance_messages(config) -> dict:
         'error_insufficient_funds': "❌ Недостаточно средств\\! Нужно {price} койнов\\, у вас: {balance}",
         'error_price_changed': "Цена изменилась, теперь {price} 🪙",
         'error_already_bought_today': "❌ Вы уже купили двойной шанс сегодня\\! Можно купить только один раз в день\\.",
+        'error_already_bought_for': (
+            "❌ Вы уже купили двойной шанс на *{date}*: игрок *{target_username}*\\. "
+            "Можно купить только один раз в день\\."
+        ),
         'activated_in_game': "🎲 <b>{username}</b> использовал(а) двойной шанс и победил(а)! Эффект израсходован.",
         'select_player': """🎲 *Выберите игрока для двойного шанса*
 

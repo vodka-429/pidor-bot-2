@@ -37,6 +37,7 @@ from bot.handlers.game.draw_schedule_service import (
     MOSCOW_TZ, as_utc, choose_next_draw_at, day_to_date, format_draw_locked, format_next_draw, latest_draw, lock_game,
 )
 from bot.handlers.game.coin_service import add_coins, get_balance, get_leaderboard, get_leaderboard_by_year, get_leaderboard_by_year_with_deposits, compute_redistribution_swap
+from bot.handlers.game.result_delivery import deliver_result, safe_answer
 from bot.handlers.game.shop_service import is_leap_year, get_days_in_year, spend_coins
 from bot.utils import escape_markdown2, escape_word, format_number, ECallbackContext
 
@@ -1713,7 +1714,6 @@ async def handle_shop_immunity_target_callback(update: Update, context: GECallba
                 balance=format_number(balance),
                 commission=format_number(commission)
             )
-            await query.answer("✅ Защита куплена!", show_alert=True)
         else:
             stmt = sa_select(TGUser).where(TGUser.id == target_user_id)
             target_user = context.db_session.exec(stmt).first()
@@ -1724,13 +1724,12 @@ async def handle_shop_immunity_target_callback(update: Update, context: GECallba
                 balance=format_number(balance),
                 commission=format_number(commission)
             )
-            await query.answer("✅ Защита куплена!", show_alert=True)
 
         logger.info(f"User {context.tg_user.id} bought immunity for {target_user_id} in game {context.game.id}")
-        try:
-            await query.edit_message_text(text=response_text, parse_mode="MarkdownV2")
-        except Exception as e:
-            logger.error(f"Failed to update message: {e}")
+        await deliver_result(
+            update, text=response_text, parse_mode="MarkdownV2",
+            toast="✅ Защита куплена!", show_alert=True,
+        )
     elif message == "year_end":
         await query.answer(immunity_msgs['error_year_end'], show_alert=True)
     else:
@@ -1766,12 +1765,11 @@ async def handle_shop_immunity_target_callback(update: Update, context: GECallba
         else:
             response_text = "❌ Произошла ошибка при покупке"
 
-        await query.answer("❌ Не удалось купить", show_alert=True)
         logger.warning(f"User {context.tg_user.id} failed to buy immunity for {target_user_id}: {message}")
-        try:
-            await query.edit_message_text(text=response_text, parse_mode="MarkdownV2")
-        except Exception as e:
-            logger.error(f"Failed to update message with error: {e}")
+        await deliver_result(
+            update, text=response_text, parse_mode="MarkdownV2",
+            toast="❌ Не удалось купить", show_alert=True,
+        )
 
 
 def build_double_chance_keyboard(db_session, game_id, config, players, owner_user_id, current_dt):
@@ -2150,17 +2148,15 @@ async def handle_shop_predict_confirm_callback(update: Update, context: GECallba
             f"💰 Ваш баланс: *{format_number(balance)}* 🪙"
         )
 
-        await query.answer("✅ Предсказание создано!", show_alert=True)
         logger.info(f"User {context.tg_user.id} created prediction for users {selected} in game {context.game.id}")
 
         # Очищаем выбор из памяти (на случай если он там был)
         if 'prediction_selection' in context.user_data:
             context.user_data['prediction_selection'] = []
 
-        # Отправляем сообщение с результатом
-        await query.edit_message_text(
-            text=response_text,
-            parse_mode="MarkdownV2"
+        await deliver_result(
+            update, text=response_text, parse_mode="MarkdownV2",
+            toast="✅ Предсказание создано!", show_alert=True,
         )
     else:
         # Обрабатываем ошибки
@@ -2182,17 +2178,12 @@ async def handle_shop_predict_confirm_callback(update: Update, context: GECallba
         else:
             response_text = "❌ Произошла ошибка при создании предсказания"
 
-        await query.answer("❌ Не удалось создать предсказание", show_alert=True)
         logger.warning(f"User {context.tg_user.id} failed to create prediction: {message}")
 
-        # Отправляем сообщение с ошибкой
-        try:
-            await query.edit_message_text(
-                text=response_text,
-                parse_mode="MarkdownV2"
-            )
-        except Exception as e:
-            logger.error(f"Failed to update message with error: {e}")
+        await deliver_result(
+            update, text=response_text, parse_mode="MarkdownV2",
+            toast="❌ Не удалось создать предсказание", show_alert=True,
+        )
 
 
 @ensure_game
@@ -2310,7 +2301,7 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
                 balance=format_number(balance),
                 commission=format_number(commission)
             )
-            await query.answer("✅ Двойной шанс куплен!", show_alert=True)
+            toast = "✅ Двойной шанс куплен!"
         else:
             # Получаем имя целевого игрока
             target_user = context.db_session.query(TGUser).filter_by(id=target_user_id).one()
@@ -2324,14 +2315,12 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
                 balance=format_number(balance),
                 commission=format_number(commission)
             )
-            await query.answer("✅ Двойной шанс подарен!", show_alert=True)
+            toast = "✅ Двойной шанс подарен!"
 
         logger.info(f"User {context.tg_user.id} bought double chance for user {target_user_id} in game {context.game.id}")
 
-        # Отправляем сообщение с результатом
-        await query.edit_message_text(
-            text=response_text,
-            parse_mode="MarkdownV2"
+        await deliver_result(
+            update, text=response_text, parse_mode="MarkdownV2", toast=toast, show_alert=True,
         )
     else:
         # Обрабатываем ошибки
@@ -2349,21 +2338,29 @@ async def handle_shop_double_confirm_callback(update: Update, context: GECallbac
             from bot.handlers.game.text_static import CREDIT_BLOCK_OVERDUE
             response_text = escape_markdown2(CREDIT_BLOCK_OVERDUE)
         elif message == "already_bought_today":
-            response_text = double_chance_msgs['error_already_bought_today']
+            # Покупка могла пройти, а её подтверждение не дойти: напоминаем, на кого куплено
+            from bot.handlers.game.shop_helpers import format_date_readable
+            from bot.handlers.game.shop_service import calculate_next_day, get_double_chance_target
+            next_year, next_day = calculate_next_day(current_date, cur_year)
+            bought_for = get_double_chance_target(
+                context.db_session, context.game.id, context.tg_user.id, next_year, next_day,
+            )
+            if bought_for is not None:
+                response_text = double_chance_msgs['error_already_bought_for'].format(
+                    target_username=escape_markdown2(bought_for.full_username()),
+                    date=escape_markdown2(format_date_readable(next_year, next_day)),
+                )
+            else:
+                response_text = double_chance_msgs['error_already_bought_today']
         else:
             response_text = "❌ Произошла ошибка при покупке"
 
-        await query.answer("❌ Не удалось купить", show_alert=True)
         logger.warning(f"User {context.tg_user.id} failed to buy double chance for user {target_user_id}: {message}")
 
-        # Отправляем сообщение с ошибкой
-        try:
-            await query.edit_message_text(
-                text=response_text,
-                parse_mode="MarkdownV2"
-            )
-        except Exception as e:
-            logger.error(f"Failed to update message with error: {e}")
+        await deliver_result(
+            update, text=response_text, parse_mode="MarkdownV2",
+            toast="❌ Не удалось купить", show_alert=True,
+        )
 
 
 @ensure_game
@@ -2887,10 +2884,9 @@ async def handle_shop_transfer_amount_callback(update: Update, context: GECallba
             from bot.handlers.game.credit_service import get_block_text
             await query.answer(get_block_text(error), show_alert=True)
         elif error == "already_transferred_today":
-            await query.answer("❌ Вы уже совершали перевод сегодня", show_alert=True)
-            await query.edit_message_text(
-                text=transfer_msgs['error_cooldown'],
-                parse_mode="MarkdownV2"
+            await deliver_result(
+                update, text=transfer_msgs['error_cooldown'], parse_mode="MarkdownV2",
+                toast="❌ Вы уже совершали перевод сегодня", show_alert=True,
             )
         return
 
@@ -2936,10 +2932,9 @@ async def handle_shop_transfer_amount_callback(update: Update, context: GECallba
         bank_balance=format_number(bank.balance)
     )
 
-    await query.answer("✅ Перевод выполнен!", show_alert=True)
-    await query.edit_message_text(
-        text=response_text,
-        parse_mode="MarkdownV2"
+    await deliver_result(
+        update, text=response_text, parse_mode="MarkdownV2",
+        toast="✅ Перевод выполнен!", show_alert=True,
     )
 
     logger.info(
@@ -3495,10 +3490,9 @@ async def handle_shop_toast_select_callback(update: Update, context: GECallbackC
         receiver_balance=format_number(receiver_balance),
     )
 
-    await query.answer("🍻 Тост поднят!", show_alert=True)
-    await query.edit_message_text(
-        text=response_text,
-        parse_mode="MarkdownV2"
+    await deliver_result(
+        update, text=response_text, parse_mode="MarkdownV2",
+        toast="🍻 Тост поднят!", show_alert=True,
     )
 
     logger.info(
@@ -3881,8 +3875,7 @@ async def handle_tot_resolve_confirm_callback(update: Update, context: GECallbac
         except Exception:
             pass
 
-    await query.edit_message_text(outcome_text, parse_mode="HTML")
-    await query.answer()
+    await deliver_result(update, outcome_text, parse_mode="HTML")
     logger.info(f"Totalizator {tot_id} resolved by {context.tg_user.id}, choice={choice}")
 
 
@@ -3969,7 +3962,8 @@ async def handle_tot_bet_callback(update: Update, context: GECallbackContext):
         pass
 
     option_name = tot.option_yes if choice == "yes" else tot.option_no
-    await query.answer(
+    await safe_answer(
+        query,
         TOTALIZATOR_BET_PLACED.format(stake=tot.stake, option=option_name),
         show_alert=True
     )

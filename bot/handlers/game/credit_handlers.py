@@ -25,6 +25,7 @@ from bot.handlers.game.credit_service import (
     repay_credit,
 )
 from bot.handlers.game.deposit_service import rate_to_bp
+from bot.handlers.game.result_delivery import deliver_result
 from bot.handlers.game.shop_helpers import format_date_readable
 from bot.handlers.game.telegram_title_service import sync_status_tags
 from bot.handlers.game.text_static import (
@@ -326,7 +327,8 @@ async def handle_shop_credit_take_callback(update: Update, context: ECallbackCon
     if not success:
         await query.answer(_error_text(reason), show_alert=True)
         return
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         CREDIT_TAKEN.format(
             amount=credit.principal,
             total=get_debt_left(credit),
@@ -334,8 +336,8 @@ async def handle_shop_credit_take_callback(update: Update, context: ECallbackCon
         ),
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([[_back_button(owner_id)]]),
+        toast="💸 Кредит выдан!",
     )
-    await query.answer("💸 Кредит выдан!")
 
 
 async def _refresh_current_credit(update, context, credit, owner_id):
@@ -367,8 +369,7 @@ async def handle_shop_credit_repay_callback(update: Update, context: ECallbackCo
         text = CREDIT_REPAID.format(paid=paid)
     else:
         text = CREDIT_PARTIAL.format(paid=paid, left=get_debt_left(credit))
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[_back_button(owner_id)]]))
-    await query.answer()
+    await deliver_result(update, text, reply_markup=InlineKeyboardMarkup([[_back_button(owner_id)]]))
     if reason == "repaid":
         await sync_status_tags(
             context.bot, update.effective_chat.id, context.db_session,
@@ -423,10 +424,10 @@ async def handle_shop_credit_extend_confirm_callback(update: Update, context: EC
     if not success:
         await query.answer(_error_text(reason), show_alert=True)
         return
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         CREDIT_EXTENDED.format(
             due=_readable(credit.due_on), pay=paid, left=get_debt_left(credit),
         ),
         reply_markup=InlineKeyboardMarkup([[_back_button(owner_id)]]),
     )
-    await query.answer()
