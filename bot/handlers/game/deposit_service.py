@@ -177,7 +177,7 @@ def open_deposit(
 
     Returns:
         (success, reason, deposit). Коды ошибок: feature_disabled, not_registered,
-        invalid_term, jailed, credit_open, already_open, invalid_amount, insufficient_funds, bank_empty.
+        invalid_term, jailed, credit_overdue, already_open, invalid_amount, insufficient_funds, bank_empty.
     """
     config = get_config_by_game_id(db_session, game_id)
     c = config.constants
@@ -192,7 +192,7 @@ def open_deposit(
     db_session.exec(select(Game).where(Game.id == game_id).with_for_update()).first()
 
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, user_id, "open")
+    block = get_action_block(db_session, game_id, user_id)
     if block is not None:
         return False, block, None
     if get_open_deposit(db_session, game_id, user_id) is not None:

@@ -35,6 +35,7 @@ from bot.handlers.game.credit_service import (
     calc_penalty,
     extend_credit,
     format_credits_block,
+    get_action_block,
     get_credit_block,
     get_credit_options,
     get_debt_left,
@@ -640,27 +641,54 @@ def test_swap_uses_net_value_and_caps_by_wallet(credit_session, env):
 
 # ─── Запреты ─────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("overdue", [False, True])
-def test_restrictions_for_any_open_credit(credit_session, env, overdue):
+def test_open_credit_does_not_restrict_spending(credit_session, env, mocker):
     session, game, players = credit_session
-    debtor = players[0]
-    if overdue:
-        _make_overdue(session, game, debtor)
-    else:
-        _take(session, game, debtor)
+    debtor, friend = players[:2]
+    for name in ("transfer_service.calculate_commission", "toast_service.calculate_toast_commission"):
+        mocker.patch(f"bot.handlers.game.{name}", return_value=1)
+    _take(session, game, debtor)
     _give(session, game, debtor, 200)
 
-    assert get_credit_block(session, game.id, debtor.id) == ("overdue" if overdue else "open")
-    assert can_transfer(session, game.id, debtor.id, YEAR, 166) == (False, "credit_open")
+    assert get_credit_block(session, game.id, debtor.id) == "open"
+    assert get_action_block(session, game.id, debtor.id) is None
+    assert can_transfer(session, game.id, debtor.id, YEAR, 166) == (True, "ok")
+    assert execute_transfer(session, game.id, debtor.id, friend.id, 10, YEAR, 166) == (10, 9, 1)
+    execute_toast(session, game.id, debtor.id, friend.id, YEAR)
+    assert open_deposit(session, game.id, debtor.id, 50, 7, TODAY)[1] == "success"
+    assert execute_coin_rain(session, game.id, debtor.id, players, YEAR, 166)[0]
+    assert get_debt_left(get_open_credit(session, game.id, debtor.id)) == 55
+
+
+def test_deposit_opened_on_credit_still_repays_the_debt(credit_session, env):
+    session, game, players = credit_session
+    debtor = players[0]
+    _take(session, game, debtor, term=1)
+    assert open_deposit(session, game.id, debtor.id, 60, 7, TODAY)[0]
+    _empty_wallet(session, game, debtor)
+
+    events = _settle(session, game, TODAY + timedelta(days=1))
+
+    assert [event.kind for event in events] == [EVENT_REPAID]
+    assert get_open_credit(session, game.id, debtor.id) is None
+
+
+def test_overdue_credit_restricts_spending(credit_session, env):
+    session, game, players = credit_session
+    debtor = players[0]
+    _make_overdue(session, game, debtor)
+    _give(session, game, debtor, 200)
+
+    assert get_credit_block(session, game.id, debtor.id) == "overdue"
+    assert can_transfer(session, game.id, debtor.id, YEAR, 166) == (False, "credit_overdue")
     with pytest.raises(ValueError):
         execute_transfer(session, game.id, debtor.id, players[1].id, 10, YEAR, 166)
     with pytest.raises(ValueError):
         execute_toast(session, game.id, debtor.id, players[1].id, YEAR)
-    assert open_deposit(session, game.id, debtor.id, 50, 7, TODAY)[1] == "credit_open"
-    assert execute_coin_rain(session, game.id, debtor.id, players, YEAR, 166)[1] == "credit_open"
+    assert open_deposit(session, game.id, debtor.id, 50, 7, TODAY)[1] == "credit_overdue"
+    assert execute_coin_rain(session, game.id, debtor.id, players, YEAR, 166)[1] == "credit_overdue"
 
 
-def test_overdue_only_restrictions(credit_session, env):
+def test_overdue_credit_closes_the_shop(credit_session, env):
     session, game, players = credit_session
     debtor = players[0]
     _make_overdue(session, game, debtor)

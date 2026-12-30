@@ -81,7 +81,7 @@ def execute_toast(
         raise ValueError("Toast is disabled for this chat")
 
     from bot.handlers.game.credit_service import get_action_block
-    block = get_action_block(db_session, game_id, sender_id, "open")
+    block = get_action_block(db_session, game_id, sender_id)
     if block is not None:
         raise ValueError(f"Toast is not allowed: {block}")
 

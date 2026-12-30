@@ -34,7 +34,6 @@ from bot.handlers.game.telegram_title_service import (
     restore_title,
 )
 from bot.handlers.game.text_static import (
-    CREDIT_BLOCK_OPEN,
     CREDIT_BLOCK_OVERDUE,
     JAIL_BLOCKED,
     JAIL_TITLE_BLOCKED,
@@ -242,7 +241,7 @@ async def handle_shop_rain_confirm_callback(update: Update, context: ECallbackCo
             "feature_disabled": "❌ Койновый дождь отключён в этом чате.",
             "buyer_daily_limit": "❌ Вы уже запускали койновый дождь сегодня.",
             "chat_daily_limit": "❌ Сегодня в этом чате уже было три койновых дождя.",
-            "credit_open": CREDIT_BLOCK_OPEN,
+            "credit_overdue": CREDIT_BLOCK_OVERDUE,
             "jailed": JAIL_BLOCKED,
             "insufficient_funds": (
                 f"❌ Недостаточно койнов. Нужно {config.constants.coin_rain_price} 🪙."

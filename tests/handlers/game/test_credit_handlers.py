@@ -31,7 +31,6 @@ from bot.handlers.game.shop_helpers import (
     parse_shop_callback_data,
 )
 from bot.handlers.game.text_static import (
-    CREDIT_BLOCK_OPEN,
     CREDIT_BLOCK_OVERDUE,
     CREDIT_ERROR_ALREADY_EXTENDED,
     CREDIT_ERROR_ALREADY_OPEN,
@@ -281,7 +280,7 @@ async def test_extend_handlers_success_foreign_and_repeat(shop):
     assert _wallet(shop) == 145
 
 
-# ─── Тотализатор с открытым кредитом ─────────────────────────────────────────
+# ─── Тотализатор и кредит ────────────────────────────────────────────────────
 
 def _block(mocker, value):
     mocker.patch("bot.handlers.game.credit_service.get_credit_block", return_value=value)
@@ -298,20 +297,20 @@ def _plain_context(db_session):
 
 @pytest.mark.asyncio
 async def test_totalizator_creation_button_is_blocked(mock_update, mocker):
-    _block(mocker, "open")
+    _block(mocker, "overdue")
     context = _plain_context(MagicMock())
     query = _update(mock_update, f"tot_create_{OWNER}")
 
     await handle_tot_create_callback.__wrapped__(mock_update, context)
 
-    query.answer.assert_awaited_once_with(CREDIT_BLOCK_OPEN, show_alert=True)
+    query.answer.assert_awaited_once_with(CREDIT_BLOCK_OVERDUE, show_alert=True)
     query.edit_message_text.assert_not_awaited()
     context.db_session.add.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_totalizator_bet_button_is_blocked(mock_update, mocker):
-    _block(mocker, "open")
+    _block(mocker, "overdue")
     db_session = MagicMock()
     db_session.exec.return_value.first.return_value = SimpleNamespace(
         status="open", deadline_year=2099, deadline_day=1, stake=10,
@@ -324,13 +323,36 @@ async def test_totalizator_bet_button_is_blocked(mock_update, mocker):
 
     await handle_tot_bet_callback.__wrapped__(mock_update, _plain_context(db_session))
 
-    query.answer.assert_awaited_once_with(CREDIT_BLOCK_OPEN, show_alert=True)
+    query.answer.assert_awaited_once_with(CREDIT_BLOCK_OVERDUE, show_alert=True)
     place.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_totalizator_text_input_is_blocked(mocker):
+async def test_totalizator_is_available_with_open_credit(mock_update, mocker):
     _block(mocker, "open")
+    db_session = MagicMock()
+    db_session.exec.return_value.first.return_value = SimpleNamespace(
+        status="open", deadline_year=2099, deadline_day=1, stake=10, option_yes="За", option_no="Против",
+    )
+    mocker.patch(
+        "bot.handlers.game.commands.get_active_players", return_value=[SimpleNamespace(id=7)],
+    )
+    service = "bot.handlers.game.totalizator_service"
+    mocker.patch(f"{service}.has_user_bet", return_value=False)
+    mocker.patch(f"{service}.get_totalizator_bets", return_value=[])
+    mocker.patch(f"{service}.format_totalizator_message", return_value="спор")
+    mocker.patch("bot.handlers.game.coin_service.get_balance", return_value=10)
+    place = mocker.patch(f"{service}.place_bet")
+    _update(mock_update, "tot_bet_5_yes")
+
+    await handle_tot_bet_callback.__wrapped__(mock_update, _plain_context(db_session))
+
+    place.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_totalizator_text_input_is_blocked(mocker):
+    _block(mocker, "overdue")
     kv_item = KVItem(
         chat_id=-100, key=f"tot_create_{OWNER}", value=_serialize_totalizator_creation_state(42),
     )
@@ -346,7 +368,7 @@ async def test_totalizator_text_input_is_blocked(mocker):
 
     await handle_totalizator_creation_text.__wrapped__(update, _plain_context(db_session))
 
-    message.reply_text.assert_awaited_once_with(CREDIT_BLOCK_OPEN)
+    message.reply_text.assert_awaited_once_with(CREDIT_BLOCK_OVERDUE)
     create.assert_not_called()
     db_session.delete.assert_called_once_with(kv_item)
 

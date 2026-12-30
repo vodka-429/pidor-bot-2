@@ -191,7 +191,7 @@ async def handle_shop_credit_callback(update: Update, context: ECallbackContext)
     if not c.credit_enabled:
         await query.answer(CREDIT_ERROR_DISABLED, show_alert=True)
         return
-    if get_action_block(db, context.game.id, context.tg_user.id, "overdue") == "jailed":
+    if get_action_block(db, context.game.id, context.tg_user.id) == "jailed":
         await query.answer(JAIL_BLOCKED, show_alert=True)
         return
 
@@ -224,7 +224,7 @@ async def _check_new_credit(update: Update, context: ECallbackContext, term: int
         reason = "feature_disabled"
     elif term not in c.credit_terms:
         reason = "invalid_term"
-    elif get_action_block(context.db_session, context.game.id, context.tg_user.id, "overdue") == "jailed":
+    elif get_action_block(context.db_session, context.game.id, context.tg_user.id) == "jailed":
         reason = "jailed"
     elif get_open_credit(context.db_session, context.game.id, context.tg_user.id) is not None:
         reason = "already_open"

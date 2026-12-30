@@ -38,7 +38,6 @@ from bot.handlers.game.deposit_service import (
 from bot.handlers.game.shop_service import spend_coins
 from bot.handlers.game.text_static import (
     CREDIT_BLOCK_HEADER,
-    CREDIT_BLOCK_OPEN,
     CREDIT_BLOCK_OVERDUE,
     JAIL_BLOCKED,
     CREDIT_LINE_DEBTOR,
@@ -142,7 +141,7 @@ def get_open_credit(db_session, game_id: int, user_id: int) -> Optional[CoinCred
 
 def get_credit_block(db_session, game_id: int, user_id: int) -> Optional[str]:
     """
-    Единая точка запретов для должников: None - кредита нет, "open" - открыт,
+    Состояние кредита игрока: None - кредита нет, "open" - открыт,
     "overdue" - просрочен. От флага credit_enabled не зависит.
     """
     credit = get_open_credit(db_session, game_id, user_id)
@@ -151,21 +150,17 @@ def get_credit_block(db_session, game_id: int, user_id: int) -> Optional[str]:
     return "overdue" if credit.overdue_since is not None else "open"
 
 
-def get_action_block(db_session, game_id: int, user_id: int, credit_level: str) -> Optional[str]:
+def get_action_block(db_session, game_id: int, user_id: int) -> Optional[str]:
     """
-    Единая точка запретов на действие: None | "jailed" | "credit_overdue" | "credit_open".
+    Единая точка запретов на действие: None | "jailed" | "credit_overdue".
 
-    credit_level - что запрещено должнику: "open" (при любом открытом кредите) или
-    "overdue" (только при просрочке). Тюрьма проверяется первой.
+    Открытый кредит без просрочки ничего не запрещает. Тюрьма проверяется первой.
     """
     from bot.handlers.game import jail_service
 
     if jail_service.get_active_sentence(db_session, game_id, user_id) is not None:
         return "jailed"
-    block = get_credit_block(db_session, game_id, user_id)
-    if block is not None and credit_level == "open":
-        return "credit_open"
-    if block == "overdue":
+    if get_credit_block(db_session, game_id, user_id) == "overdue":
         return "credit_overdue"
     return None
 
@@ -174,7 +169,6 @@ def get_block_text(block: str) -> str:
     """Текст alert по коду get_action_block."""
     return {
         "jailed": JAIL_BLOCKED,
-        "credit_open": CREDIT_BLOCK_OPEN,
         "credit_overdue": CREDIT_BLOCK_OVERDUE,
     }[block]
 
@@ -304,7 +298,7 @@ def open_credit(
     _lock_game(db_session, game_id)
     if not _is_active_player(db_session, game_id, user_id):
         return False, "not_registered", None
-    if get_action_block(db_session, game_id, user_id, "overdue") == "jailed":
+    if get_action_block(db_session, game_id, user_id) == "jailed":
         return False, "jailed", None
     previous = _open_credit_row(db_session, game_id, user_id)
     if previous is not None:
