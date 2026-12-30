@@ -27,6 +27,7 @@ from bot.handlers.game.economy_pilot_service import (
     validate_telegram_title,
 )
 from bot.handlers.game.membership_service import get_active_players
+from bot.handlers.game.result_delivery import deliver_result
 from bot.handlers.game.shop_service import can_afford
 from bot.handlers.game.telegram_title_service import (
     apply_title,
@@ -259,13 +260,14 @@ async def handle_shop_rain_confirm_callback(update: Update, context: ECallbackCo
         )
     else:
         recipient_lines = "• Подходящих участников нет"
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         "🌧 <b>Койновый дождь прошёл!</b>\n\n"
         f"{recipient_lines}\n\n"
         f"🏦 В банк чата: {bank_amount} 🪙",
         parse_mode="HTML",
+        toast="🌧 Дождь запущен!", show_alert=True,
     )
-    await query.answer("🌧 Дождь запущен!", show_alert=True)
 
 
 @ensure_game
@@ -381,12 +383,13 @@ async def handle_shop_phrase_confirm_callback(update: Update, context: ECallback
         return
     _delete_draft(context, update.effective_chat.id, auto_commit=False)
     context.db_session.commit()
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         "✅ <b>Победная фраза сохранена</b>\n\n"
         f"Комиссия в банк: {commission} 🪙",
         parse_mode="HTML",
+        toast="✅ Фраза сохранена", show_alert=True,
     )
-    await query.answer("✅ Фраза сохранена", show_alert=True)
 
 
 @ensure_game
@@ -577,12 +580,13 @@ async def handle_shop_title_confirm_callback(update: Update, context: ECallbackC
         context.db_session.rollback()
         await _restore_title(context, update.effective_chat.id, mode, previous)
         raise
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         "✅ <b>Telegram-титул установлен</b>\n\n"
         f"Комиссия в банк: {commission} 🪙",
         parse_mode="HTML",
+        toast="✅ Титул установлен", show_alert=True,
     )
-    await query.answer("✅ Титул установлен", show_alert=True)
 
 
 @ensure_game
@@ -643,11 +647,12 @@ async def handle_shop_title_verify_callback(update: Update, context: ECallbackCo
     _delete_draft(context, update.effective_chat.id, auto_commit=False)
     context.db_session.commit()
     suffix = "Койны не списывались." if commission is None else f"Комиссия в банк: {commission} 🪙"
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         f"✅ <b>Telegram-титул {'удалён' if payload.get('clear') else 'подтверждён'}</b>\n\n{suffix}",
         parse_mode="HTML",
+        toast="✅ Проверка пройдена", show_alert=True,
     )
-    await query.answer("✅ Проверка пройдена", show_alert=True)
 
 
 @ensure_game

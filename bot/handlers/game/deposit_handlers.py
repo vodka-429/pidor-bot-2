@@ -25,6 +25,7 @@ from bot.handlers.game.deposit_service import (
     settle_matured_deposits,
     withdraw_deposit,
 )
+from bot.handlers.game.result_delivery import deliver_result
 from bot.handlers.game.shop_helpers import format_date_readable
 from bot.handlers.game.text_static import (
     CREDIT_BLOCK_OPEN,
@@ -248,7 +249,8 @@ async def handle_shop_deposit_open_callback(update: Update, context: ECallbackCo
         await query.answer(_open_error_text(reason), show_alert=True)
         return
 
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         DEPOSIT_OPENED.format(
             amount=deposit.amount,
             term=deposit.term_days,
@@ -258,8 +260,8 @@ async def handle_shop_deposit_open_callback(update: Update, context: ECallbackCo
         ),
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([[_back_button(owner_id)]]),
+        toast="💼 Вклад открыт!",
     )
-    await query.answer("💼 Вклад открыт!")
 
 
 @ensure_game
@@ -312,7 +314,7 @@ async def handle_shop_deposit_withdraw_confirm_callback(update: Update, context:
         text = DEPOSIT_PAID_ON_WITHDRAW.format(amount=deposit.amount, interest=deposit.paid_interest)
     else:
         text = DEPOSIT_WITHDRAWN.format(amount=deposit.amount)
-    await query.edit_message_text(
+    await deliver_result(
+        update,
         text, reply_markup=InlineKeyboardMarkup([[_back_button(owner_id)]]),
     )
-    await query.answer()

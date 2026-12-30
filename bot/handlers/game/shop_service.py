@@ -5,7 +5,7 @@ from typing import Dict, List, Optional
 
 from sqlmodel import select
 
-from bot.app.models import GamePlayerEffect, Prediction, PidorCoinTransaction
+from bot.app.models import GamePlayerEffect, Prediction, PidorCoinTransaction, TGUser
 from bot.utils import to_date
 from bot.handlers.game.cbr_service import calculate_commission_amount
 from bot.handlers.game.config import get_config, get_config_by_game_id
@@ -529,6 +529,21 @@ def get_double_chance_counts(db_session, game_id: int, year: int, day: int) -> D
     for target_id in db_session.exec(stmt).all():
         counts[target_id] = counts.get(target_id, 0) + 1
     return counts
+
+
+def get_double_chance_target(db_session, game_id: int, buyer_id: int, year: int, day: int) -> Optional[TGUser]:
+    """На кого покупатель уже взял двойной шанс на день действия (year, day)."""
+    from bot.app.models import DoubleChancePurchase
+
+    stmt = select(TGUser).join(
+        DoubleChancePurchase, DoubleChancePurchase.target_id == TGUser.id
+    ).where(
+        DoubleChancePurchase.game_id == game_id,
+        DoubleChancePurchase.buyer_id == buyer_id,
+        DoubleChancePurchase.year == year,
+        DoubleChancePurchase.day == day,
+    )
+    return db_session.exec(stmt).first()
 
 
 def buy_double_chance(db_session, game_id: int, user_id: int, target_user_id: int, year: int, current_date: date,

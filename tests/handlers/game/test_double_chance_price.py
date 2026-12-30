@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
+from telegram.error import TimedOut
 
 from bot.app.models import ChatBank, DoubleChancePurchase, Game, PidorCoinTransaction, TGUser
 from bot.handlers.game import commands
@@ -313,6 +314,52 @@ async def test_confirm_insufficient_funds_shows_actual_price(handler_env, mocker
     call_confirm(handler_env, 'shop_double_confirm_2_101_16', mocker, (False, 'insufficient_funds', 0))
     await commands.handle_shop_double_confirm_callback(handler_env.update, handler_env.context)
     assert 'Нужно 16 койнов' in handler_env.query.edit_message_text.await_args.kwargs['text']
+
+
+@pytest.fixture
+def real_shop(env, mocker):
+    """Хендлер подтверждения поверх настоящей покупки в БД."""
+    mocker.patch('bot.handlers.game.commands.current_datetime', return_value=datetime(2026, 10, 18, 12, 0))
+    mocker.patch('bot.handlers.game.config.get_config', return_value=make_config(4))
+    buyer, target = env.players[0], env.players[3]
+    target.username = 'target_name'
+    env.session.commit()
+    context = SimpleNamespace(db_session=env.session, game=env.game, tg_user=buyer)
+
+    async def press(price, answer_error=None, edit_error=None):
+        query = SimpleNamespace(
+            from_user=SimpleNamespace(id=buyer.tg_id),
+            data=f'shop_double_confirm_{target.id}_{buyer.tg_id}_{price}',
+            answer=AsyncMock(side_effect=answer_error), edit_message_text=AsyncMock(side_effect=edit_error),
+        )
+        chat = SimpleNamespace(id=-1001, send_message=AsyncMock())
+        await commands.handle_shop_double_confirm_callback(
+            SimpleNamespace(callback_query=query, effective_chat=chat), context,
+        )
+        return query, chat
+
+    return SimpleNamespace(press=press, env=env, buyer=buyer)
+
+
+@pytest.mark.asyncio
+async def test_purchase_result_survives_telegram_failures(real_shop):
+    query, chat = await real_shop.press(8, answer_error=TimedOut(), edit_error=TimedOut())
+    query.edit_message_text.assert_awaited_once()
+    assert 'Двойной шанс куплен' in chat.send_message.await_args.kwargs['text']
+    env = real_shop.env
+    assert get_balance(env.session, env.game.id, real_shop.buyer.id) == 92
+
+
+@pytest.mark.asyncio
+async def test_repeated_press_names_the_target_and_does_not_charge(real_shop):
+    await real_shop.press(8)
+    query, _ = await real_shop.press(8)
+    text = query.edit_message_text.await_args.kwargs['text']
+    assert 'Вы уже купили двойной шанс на *19 октября' in text
+    assert 'target\\_name' in text
+    env = real_shop.env
+    assert get_balance(env.session, env.game.id, real_shop.buyer.id) == 92
+    assert len(env.session.exec(select(DoubleChancePurchase)).all()) == 1
 
 
 @pytest.mark.asyncio
