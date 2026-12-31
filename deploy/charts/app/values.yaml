@@ -65,6 +65,7 @@ gameConfig:
       jail_enabled: true
       jail_admin_usernames: [kanst9]
       bank_party_enabled: true
+      bank_party_minutes: 60
       bank_party_usernames: [kanst9]
     "-1002189152002":
       reroll_enabled: false
