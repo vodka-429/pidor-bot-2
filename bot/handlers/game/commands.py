@@ -484,6 +484,19 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         )
         deposits_block = format_deposit_payouts_block(context.db_session, paid_deposits)
 
+        # Корпоратив банка: делёж фонда до кредитов. Сбой акции не должен ломать розыгрыш.
+        party_result = None
+        if config.constants.bank_party_enabled:
+            from bot.handlers.game import bank_party_service
+            try:
+                with context.db_session.begin_nested():
+                    party_result = bank_party_service.settle_party(
+                        context.db_session, context.game.id, cur_year,
+                    )
+            except Exception as e:
+                logger.error(f"Bank party failed in game {context.game.id}: {e}", exc_info=True)
+                party_result = None
+
         # Проверяем и выдаём достижения (если включены)
         from bot.handlers.game.achievement_service import check_and_award_achievements
         awarded_achievements = check_and_award_achievements(
@@ -598,6 +611,18 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
                 logger.error(f"Roulette announcement failed in game {context.game.id}: {e}")
             if not roulette_spin.empty:
                 await asyncio.sleep(config.constants.game_result_time_delay)
+
+        # Корпоратив банка: итог до объявления пидора дня
+        if party_result is not None:
+            from bot.handlers.game.bank_party_handlers import announce_party_result, load_party_names
+            try:
+                await announce_party_result(
+                    context.bot, update.effective_chat.id, party_result,
+                    load_party_names(context.db_session, party_result),
+                )
+            except Exception as e:
+                logger.error(f"Bank party announcement failed in game {context.game.id}: {e}")
+            await asyncio.sleep(config.constants.game_result_time_delay)
 
         if scheduled and update.message.is_from_offline is True:
             await _send_draw_notice(

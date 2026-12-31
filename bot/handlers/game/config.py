@@ -108,6 +108,13 @@ class GameConstants:
             jail_admin_usernames: Telegram-username (без @), которым доступен админский арест.
                 Остальные кнопку не видят. Пустой список - любой админ чата (по умолчанию: [])
 
+        Корпоратив банка (разовая акция):
+            bank_party_enabled: Доступна ли команда /bankparty. Не выключать, пока акция открыта:
+                делёж на розыгрыше тоже зависит от флага (по умолчанию: False)
+            bank_party_pot: Сколько койнов банка делится между гостями (по умолчанию: 500)
+            bank_party_usernames: Telegram-username (без @), которым доступна команда.
+                Пустой список - никому (по умолчанию: [])
+
         Рулетка (казино, бета):
             roulette_enabled: Включена ли рулетка (команда /roulette, кнопка «Открыть казино»).
                 Выключенный флаг не мешает докрутить уже открытый стол (по умолчанию: False).
@@ -211,6 +218,11 @@ class GameConstants:
     jail_admin_max_targets: int = 5
     jail_admin_cooldown_days: int = 7
     jail_admin_usernames: List[str] = field(default_factory=list)
+
+    # Корпоратив банка
+    bank_party_enabled: bool = False
+    bank_party_pot: int = 500
+    bank_party_usernames: List[str] = field(default_factory=list)
 
     # Рулетка
     roulette_tables_per_day: int = 1
@@ -506,6 +518,9 @@ def get_config(chat_id: int) -> ChatConfig:
         'jail_admin_max_targets': global_config.defaults.jail_admin_max_targets,
         'jail_admin_cooldown_days': global_config.defaults.jail_admin_cooldown_days,
         'jail_admin_usernames': global_config.defaults.jail_admin_usernames,
+        'bank_party_enabled': global_config.defaults.bank_party_enabled,
+        'bank_party_pot': global_config.defaults.bank_party_pot,
+        'bank_party_usernames': global_config.defaults.bank_party_usernames,
     }
 
     # Применяем переопределения для конкретного чата
@@ -521,6 +536,7 @@ def get_config(chat_id: int) -> ChatConfig:
     constants_dict['credit_amounts'] = list(constants_dict['credit_amounts'])
     constants_dict['credit_terms'] = list(constants_dict['credit_terms'])
     constants_dict['jail_admin_usernames'] = list(constants_dict['jail_admin_usernames'])
+    constants_dict['bank_party_usernames'] = list(constants_dict['bank_party_usernames'])
 
     # Создаём объект GameConstants с применёнными переопределениями
     constants = GameConstants(**constants_dict)

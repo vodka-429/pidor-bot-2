@@ -649,3 +649,40 @@ class OfficerTerm(SQLModel, table=True):
             sqlite_where=text("ended_at IS NULL"),
         ),
     )
+
+
+BANK_PARTY_STATUS_OPEN = "open"
+BANK_PARTY_STATUS_SETTLED = "settled"
+
+
+class BankParty(SQLModel, table=True):
+    """Разовая акция банка. Фонд вынут из банка чата при открытии."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    game_id: int = Field(foreign_key="game.id", nullable=False)
+    opener_id: int = Field(foreign_key="tguser.id", nullable=False)
+    pot: int = Field(nullable=False)
+    status: str = Field(default="open", nullable=False)  # open | settled
+    message_id: Optional[int] = Field(default=None)
+    created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+    settled_at: Optional[datetime] = Field(default=None)
+
+    __table_args__ = (
+        Index(
+            'unique_open_bank_party', 'game_id', unique=True,
+            postgresql_where=text("status = 'open'"),
+            sqlite_where=text("status = 'open'"),
+        ),
+    )
+
+
+class BankPartyGuest(SQLModel, table=True):
+    """Гость акции. Сумма известна после розыгрыша."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    party_id: int = Field(foreign_key="bankparty.id", nullable=False)
+    user_id: int = Field(foreign_key="tguser.id", nullable=False)
+    amount: Optional[int] = Field(default=None)
+    created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint('party_id', 'user_id', name='unique_bank_party_guest'),
+    )

@@ -48,6 +48,7 @@ from bot.handlers.game.economy_pilot_handlers import (
     handle_shop_title_input_callback,
     handle_shop_title_verify_callback,
 )
+from bot.handlers.game.bank_party_handlers import bankparty_cmd, handle_bank_party_callback
 from bot.handlers.game.credit_handlers import (
     handle_shop_credit_amount_callback,
     handle_shop_credit_callback,
@@ -229,6 +230,10 @@ def init_dispatcher(application: Application, db_engine):
     application.add_handler(CallbackQueryHandler(handle_roulette_open_callback, pattern=r'^rlopen_\d+_\d+_\d+$'))
     application.add_handler(CallbackQueryHandler(handle_roulette_callback, pattern=r'^rl_\d+_[a-z0-9]+$'))
     application.add_handler(MessageHandler(filters.StatusUpdate.PINNED_MESSAGE & ne, handle_pinned_service_message))
+
+    # Bank party (one-off event) handlers
+    application.add_handler(CommandHandler('bankparty', bankparty_cmd, filters=ne))
+    application.add_handler(CallbackQueryHandler(handle_bank_party_callback, pattern=r'^bankparty_\d+$'))
 
     # Totalizator shop handler
     application.add_handler(CallbackQueryHandler(handle_shop_totalizator_callback, pattern=r'^shop_totalizator_\d+$'))
