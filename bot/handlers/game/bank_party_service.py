@@ -24,44 +24,39 @@ logger = logging.getLogger(__name__)
 
 _random = secrets.SystemRandom()
 
-# Танцующий падает в половине случаев, поэтому устоявшему положен двойной вес.
-TABLE_WEIGHT = 2
-
 
 @dataclass
 class GuestShare:
-    """Итог гостя. fell - танцевал на столе и упал (доля 0)."""
+    """Итог гостя."""
     user_id: int
     choice: str
     amount: int = 0
-    fell: bool = False
 
 
 @dataclass
 class BankPartyResult:
-    """Итог акции: доли по убыванию. returned - сколько вернулось в банк (никто не пришёл или все упали)."""
+    """Итог акции: доли по убыванию. Пустой список - никто не пришёл, фонд вернулся в банк."""
     party_id: int
     message_id: Optional[int]
     pot: int
     shares: List[GuestShare] = field(default_factory=list)
-    returned: int = 0
 
 
-def split_pot(pot: int, weights: List[int]) -> List[int]:
+def split_pot(pot: int, choices: List[str]) -> List[int]:
     """
-    Разделить фонд случайными кусками, каждый не меньше 1 койна.
+    Разделить весь фонд, каждому не меньше 1 койна.
 
-    Средний кусок примерно пропорционален весу, при равных весах шансы одинаковы.
+    wall - одинаковые ровные куски, table - случайные. Средний вес обоих вариантов равен 1.
     Если гостей больше, чем койнов, случайным гостям достаётся по 1, остальным 0.
     """
-    count = len(weights)
+    count = len(choices)
     if count == 0:
         return []
     if pot < count:
         shares = [1] * pot + [0] * (count - pot)
         _random.shuffle(shares)
         return shares
-    draws = [_random.expovariate(1) * weight for weight in weights]
+    draws = [_random.expovariate(1) if choice == BANK_PARTY_CHOICE_TABLE else 1.0 for choice in choices]
     total = sum(draws)
     spare = pot - count
     exact = [draw * spare / total for draw in draws]
@@ -71,10 +66,6 @@ def split_pot(pot: int, weights: List[int]) -> List[int]:
     for index in order[:pot - sum(shares)]:
         shares[index] += 1
     return shares
-
-
-def dancer_falls() -> bool:
-    return _random.random() < 0.5
 
 
 def get_open_party(db_session, game_id: int) -> Optional[BankParty]:
@@ -159,32 +150,20 @@ def settle_party(db_session, game_id: int, year: int) -> Optional[BankPartyResul
     party.settled_at = datetime.utcnow()
     db_session.add(party)
 
-    shares = [
-        GuestShare(guest.user_id, guest.choice, fell=guest.choice == BANK_PARTY_CHOICE_TABLE and dancer_falls())
-        for guest in guests
-    ]
-    standing = [share for share in shares if not share.fell]
-    weights = [TABLE_WEIGHT if share.choice == BANK_PARTY_CHOICE_TABLE else 1 for share in standing]
-    for share, amount in zip(standing, split_pot(party.pot, weights)):
-        share.amount = amount
-        if amount > 0:
-            add_coins(db_session, game_id, share.user_id, amount, year, "bank_party", auto_commit=False)
-    for guest, share in zip(guests, shares):
-        guest.amount = share.amount
+    shares = []
+    for guest, amount in zip(guests, split_pot(party.pot, [guest.choice for guest in guests])):
+        guest.amount = amount
         db_session.add(guest)
+        if amount > 0:
+            add_coins(db_session, game_id, guest.user_id, amount, year, "bank_party", auto_commit=False)
+        shares.append(GuestShare(guest.user_id, guest.choice, amount))
 
-    returned = 0 if standing else party.pot
-    if returned:
+    if not guests:
         bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
-        bank.balance += returned
+        bank.balance += party.pot
         bank.updated_at = datetime.utcnow()
         db_session.add(bank)
 
     shares.sort(key=lambda share: -share.amount)
-    logger.info(
-        "Bank party %s settled: game=%s pot=%s guests=%s returned=%s",
-        party.id, game_id, party.pot, len(guests), returned,
-    )
-    return BankPartyResult(
-        party_id=party.id, message_id=party.message_id, pot=party.pot, shares=shares, returned=returned,
-    )
+    logger.info("Bank party %s settled: game=%s pot=%s guests=%s", party.id, game_id, party.pot, len(guests))
+    return BankPartyResult(party_id=party.id, message_id=party.message_id, pot=party.pot, shares=shares)

@@ -74,48 +74,28 @@ def bank_balance(env):
     return env.db.exec(select(ChatBank)).one().balance
 
 
-@pytest.mark.parametrize("pot,weights", [
-    (500, [1]), (500, [1, 2] * 13), (5, [1] * 5), (500, [2] * 500),
+@pytest.mark.parametrize("pot,choices", [
+    (500, ["wall"]), (500, ["table"]), (500, ["wall", "table"] * 13), (5, ["wall"] * 5), (500, ["table"] * 500),
 ])
-def test_split_gives_everything_and_at_least_one(pot, weights):
-    shares = service.split_pot(pot, weights)
-    assert len(shares) == len(weights)
+def test_split_gives_everything_and_at_least_one(pot, choices):
+    shares = service.split_pot(pot, choices)
+    assert len(shares) == len(choices)
     assert sum(shares) == pot
     assert min(shares) >= 1
 
 
 def test_split_edge_cases():
     assert service.split_pot(500, []) == []
-    assert sorted(service.split_pot(2, [1, 2, 1, 2])) == [0, 0, 1, 1]
+    assert sorted(service.split_pot(2, ["wall", "table"] * 2)) == [0, 0, 1, 1]
 
 
 def join(env, player, party, choice="wall"):
     return service.join_party(env.db, env.game.id, player.id, party.id, choice)
 
 
-def test_fallen_dancer_gets_nothing_and_pot_is_shared(env, mocker):
-    falls = mocker.patch.object(service, "dancer_falls", side_effect=[True, False])
-    party, _ = service.open_party(env.db, env.game.id, env.players[0].id, 500, 15)
-    for player, choice in zip(env.players, ["table", "table", "wall"]):
-        assert join(env, player, party, choice) == (True, "joined")
-    result = settle(env.db, env.game.id, 2027)
-    assert falls.call_count == 2
-    by_user = {share.user_id: share for share in result.shares}
-    fallen = by_user[env.players[0].id]
-    assert (fallen.fell, fallen.amount) == (True, 0)
-    assert sum(share.amount for share in result.shares) == 500
-    assert get_balance(env.db, env.game.id, env.players[0].id) == 0
-    assert bank_balance(env) == 889
-
-
-def test_everyone_fell_returns_pot(env, mocker):
-    mocker.patch.object(service, "dancer_falls", return_value=True)
-    party, _ = service.open_party(env.db, env.game.id, env.players[0].id, 500, 15)
-    join(env, env.players[0], party, "table")
-    result = settle(env.db, env.game.id, 2027)
-    assert result.returned == 500
-    assert bank_balance(env) == 1389
-    assert "рухнули все" in handlers.format_party_result(result, {})
+def test_wall_shares_are_even():
+    shares = service.split_pot(500, ["wall", "wall", "wall", "table"])
+    assert max(shares[:3]) - min(shares[:3]) <= 1
 
 
 def test_full_cycle_keeps_total_supply(env):
@@ -169,17 +149,17 @@ def test_inactive_and_foreign_players_cannot_join(env):
 
 def test_result_text_escapes_names_and_picks_stories():
     result = service.BankPartyResult(1, None, 100, [
-        service.GuestShare(1, "wall", 60), service.GuestShare(2, "table", 24), service.GuestShare(3, "wall", 14),
-        service.GuestShare(4, "wall", 2), service.GuestShare(5, "table", 0, fell=True),
+        service.GuestShare(1, "wall", 60), service.GuestShare(2, "table", 24), service.GuestShare(3, "wall", 12),
+        service.GuestShare(4, "table", 4),
     ])
-    text = handlers.format_party_result(result, {1: "<A>", 2: "B", 3: "C", 4: "D", 5: "E"})
-    for line in ("👑 <b>&lt;A&gt;</b>", "🕺 <b>B</b>", "🥂 <b>C</b>", "🧦 <b>D</b>", "🤕 <b>E</b>"):
+    text = handlers.format_party_result(result, {1: "<A>", 2: "B", 3: "C", 4: "D"})
+    for line in ("👑 <b>&lt;A&gt;</b>", "🕺 <b>B</b>", "🥂 <b>C</b>", "🧦 <b>D</b>"):
         assert line in text
 
 
-@pytest.mark.parametrize("choice,amount,fell", [("table", 100, False), ("wall", 100, False), ("table", 0, True)])
-def test_full_chat_result_fits_telegram_limit(choice, amount, fell):
-    shares = [service.GuestShare(i, choice, amount, fell=fell) for i in range(27)]
+@pytest.mark.parametrize("choice", ["table", "wall"])
+def test_full_chat_result_fits_telegram_limit(choice):
+    shares = [service.GuestShare(i, choice, 100) for i in range(27)]
     text = handlers.format_party_result(service.BankPartyResult(1, None, 2700, shares), {i: "N" * 32 for i in range(27)})
     assert len(text) < 4096
 
