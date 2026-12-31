@@ -121,7 +121,7 @@ def mock_achievement_user_relationship(mock_context):
 def mock_membership_checks(request, mocker, mock_context):
     """Автоматически мокирует get_active_players и get_deactivated_player_ids для всех тестов,
     кроме test_membership_service. get_active_players возвращает mock_context.game.players."""
-    if any(name in request.node.nodeid for name in ['test_membership_service', 'test_draw_schedule', 'test_jail']):
+    if any(name in request.node.nodeid for name in ['test_membership_service', 'test_draw_schedule', 'test_jail', 'test_bank_party']):
         return
     mocker.patch(
         'bot.handlers.game.commands.get_active_players',
@@ -137,6 +137,7 @@ def mock_shop_effects(request, mocker):
     # Пропускаем автоматический мок для тестов, которые тестируют эту функцию или требуют кастомных моков
     skip_tests = [
         'test_shop_service', 'test_shop_integration', 'test_game_effects_service', 'test_draw_schedule', 'test_jail',
+        'test_bank_party',
     ]
     if any(test_name in request.node.nodeid for test_name in skip_tests):
         return None

@@ -41,7 +41,6 @@ def env(mocker):
         ):
             mocker.patch(target, return_value=config)
         mocker.patch.object(handlers, "BANK_PARTY_FRAME_DELAY", 0)
-        mocker.patch("bot.handlers.game.commands.get_active_players", return_value=players)
         mocker.patch(
             "bot.handlers.game.commands.current_datetime", return_value=datetime(2027, 1, 1, 12, tzinfo=MOSCOW_TZ),
         )
