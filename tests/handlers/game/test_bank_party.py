@@ -162,6 +162,12 @@ def test_result_text_escapes_names_and_picks_stories():
         assert line in text
 
 
+def test_full_chat_result_fits_telegram_limit():
+    shares = [service.GuestShare(i, "table", 100) for i in range(27)]
+    text = handlers.format_party_result(service.BankPartyResult(1, None, 2700, shares), {i: "N" * 32 for i in range(27)})
+    assert len(text) < 4096
+
+
 @pytest.mark.asyncio
 async def test_command_requires_listed_username_and_flag(env):
     env.update.effective_user.username = "other"

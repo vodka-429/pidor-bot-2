@@ -1,9 +1,10 @@
 """Telegram-обработчики разовой акции «Корпоратив банка»."""
 import asyncio
 import logging
+import random
 import re
 from html import escape as html_escape
-from typing import Callable, Dict
+from typing import Callable, Dict, List
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 
@@ -26,11 +27,12 @@ from bot.handlers.game.text_static import (
     BANK_PARTY_FRAMES,
     BANK_PARTY_GUESTS,
     BANK_PARTY_JOIN_ANSWERS,
+    BANK_PARTY_LINES,
     BANK_PARTY_NOT_ALLOWED,
     BANK_PARTY_NOT_ENOUGH,
+    BANK_PARTY_QUOTES,
     BANK_PARTY_RESULT_FOOTER,
     BANK_PARTY_RESULT_HEADER,
-    BANK_PARTY_STORIES,
 )
 from bot.utils import ECallbackContext
 
@@ -120,31 +122,41 @@ def load_party_names(db_session, result: BankPartyResult) -> Dict[int, str]:
     return names
 
 
-def _story(index: int, share: GuestShare, average: float) -> str:
+def _line_kind(index: int, share: GuestShare, average: float) -> str:
     if share.fell:
-        return BANK_PARTY_STORIES["fell"]
+        return "fell"
     if index == 0:
-        return BANK_PARTY_STORIES["top"]
+        return "top"
     if share.choice == "table":
-        return BANK_PARTY_STORIES["danced"]
-    if share.amount >= 0.5 * average:
-        return BANK_PARTY_STORIES["medium"]
-    return BANK_PARTY_STORIES["small"]
+        return "danced"
+    return "medium" if share.amount >= 0.5 * average else "small"
+
+
+def _pick_quotes(kinds: List[str]) -> List[str]:
+    """Случайная цитата к каждой строке; повторы внутри группы только когда цитаты кончились."""
+    decks: Dict[str, List[str]] = {}
+    quotes = []
+    for kind in kinds:
+        if not decks.get(kind):
+            decks[kind] = random.sample(BANK_PARTY_QUOTES[kind], len(BANK_PARTY_QUOTES[kind]))
+        quotes.append(decks[kind].pop())
+    return quotes
 
 
 def format_party_result(result: BankPartyResult, names: Dict[int, str]) -> str:
     if not result.shares:
         return BANK_PARTY_EMPTY.format(pot=result.pot)
     average = result.pot / len(result.shares)
+    kinds = [_line_kind(index, share, average) for index, share in enumerate(result.shares)]
     lines = [
-        _story(index, share, average).format(
+        BANK_PARTY_LINES[kind].format(
             user=html_escape(names.get(share.user_id, "?")), amount=share.amount,
-        )
-        for index, share in enumerate(result.shares)
+        ) + "\n" + quote
+        for kind, share, quote in zip(kinds, result.shares, _pick_quotes(kinds))
     ]
     return "\n\n".join([
         BANK_PARTY_RESULT_HEADER.format(pot=result.pot),
-        "\n".join(lines),
+        "\n\n".join(lines),
         BANK_PARTY_ALL_FELL.format(pot=result.pot) if result.returned else BANK_PARTY_RESULT_FOOTER,
     ])
 
