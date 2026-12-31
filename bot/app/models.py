@@ -666,6 +666,7 @@ class BankParty(SQLModel, table=True):
     status: str = Field(default="open", nullable=False)  # open | settled
     message_id: Optional[int] = Field(default=None)
     created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+    ends_at: datetime = Field(nullable=False)  # Конец записи гостей (UTC)
     settled_at: Optional[datetime] = Field(default=None)
 
     __table_args__ = (

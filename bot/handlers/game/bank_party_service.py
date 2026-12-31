@@ -2,7 +2,7 @@
 import logging
 import secrets
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
 
 from sqlalchemy import func
@@ -91,7 +91,7 @@ def count_guests(db_session, party_id: int) -> int:
     ).one()
 
 
-def open_party(db_session, game_id: int, opener_id: int, pot: int) -> Tuple[Optional[BankParty], str]:
+def open_party(db_session, game_id: int, opener_id: int, pot: int, minutes: int) -> Tuple[Optional[BankParty], str]:
     """
     Начать акцию. Фонд сразу вынимается из банка, чтобы его не заняли рулетка, вклады и кредиты.
 
@@ -112,7 +112,7 @@ def open_party(db_session, game_id: int, opener_id: int, pot: int) -> Tuple[Opti
         return None, "bank_empty"
     bank.balance -= pot
     bank.updated_at = datetime.utcnow()
-    party = BankParty(game_id=game_id, opener_id=opener_id, pot=pot)
+    party = BankParty(game_id=game_id, opener_id=opener_id, pot=pot, ends_at=datetime.utcnow() + timedelta(minutes=minutes))
     db_session.add(bank)
     db_session.add(party)
     db_session.commit()
@@ -130,7 +130,7 @@ def join_party(db_session, game_id: int, user_id: int, party_id: int, choice: st
         .execution_options(populate_existing=True)
     ).first()
     reason = "joined"
-    if party is None or party.status != BANK_PARTY_STATUS_OPEN:
+    if party is None or party.status != BANK_PARTY_STATUS_OPEN or party.ends_at <= datetime.utcnow():
         reason = "closed"
     elif not db_session.exec(select(GamePlayer.is_active).where(
         GamePlayer.game_id == game_id, GamePlayer.user_id == user_id,
@@ -147,10 +147,10 @@ def join_party(db_session, game_id: int, user_id: int, party_id: int, choice: st
 
 
 def settle_party(db_session, game_id: int, year: int) -> Optional[BankPartyResult]:
-    """Разделить фонд открытой акции (без коммита). None - акции нет."""
+    """Разделить фонд, если время записи вышло (без коммита). None - делить нечего."""
     lock_game(db_session, game_id)
     party = get_open_party(db_session, game_id)
-    if party is None:
+    if party is None or party.ends_at > datetime.utcnow():
         return None
     guests = db_session.exec(
         select(BankPartyGuest).where(BankPartyGuest.party_id == party.id).order_by(BankPartyGuest.id)

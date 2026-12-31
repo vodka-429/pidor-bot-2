@@ -109,9 +109,9 @@ class GameConstants:
                 Остальные кнопку не видят. Пустой список - любой админ чата (по умолчанию: [])
 
         Корпоратив банка (разовая акция):
-            bank_party_enabled: Доступна ли команда /bankparty. Не выключать, пока акция открыта:
-                делёж на розыгрыше тоже зависит от флага (по умолчанию: False)
+            bank_party_enabled: Доступна ли команда /bankparty. (по умолчанию: False)
             bank_party_pot: Сколько койнов банка делится между гостями (по умолчанию: 500)
+            bank_party_minutes: Сколько минут гости могут записаться, потом делёж (по умолчанию: 15)
             bank_party_usernames: Telegram-username (без @), которым доступна команда.
                 Пустой список - никому (по умолчанию: [])
 
@@ -222,6 +222,7 @@ class GameConstants:
     # Корпоратив банка
     bank_party_enabled: bool = False
     bank_party_pot: int = 500
+    bank_party_minutes: int = 15
     bank_party_usernames: List[str] = field(default_factory=list)
 
     # Рулетка
@@ -520,6 +521,7 @@ def get_config(chat_id: int) -> ChatConfig:
         'jail_admin_usernames': global_config.defaults.jail_admin_usernames,
         'bank_party_enabled': global_config.defaults.bank_party_enabled,
         'bank_party_pot': global_config.defaults.bank_party_pot,
+        'bank_party_minutes': global_config.defaults.bank_party_minutes,
         'bank_party_usernames': global_config.defaults.bank_party_usernames,
     }
 

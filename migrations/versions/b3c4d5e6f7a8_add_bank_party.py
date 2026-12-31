@@ -24,6 +24,7 @@ def upgrade() -> None:
         sa.Column("status", sqlmodel.AutoString(), nullable=False),
         sa.Column("message_id", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.DateTime(), nullable=False),
+        sa.Column("ends_at", sa.DateTime(), nullable=False),
         sa.Column("settled_at", sa.DateTime(), nullable=True),
         sa.ForeignKeyConstraint(["game_id"], ["game.id"]),
         sa.ForeignKeyConstraint(["opener_id"], ["tguser.id"]),

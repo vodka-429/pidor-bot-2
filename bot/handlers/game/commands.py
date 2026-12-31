@@ -484,7 +484,7 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         )
         deposits_block = format_deposit_payouts_block(context.db_session, paid_deposits)
 
-        # Корпоратив банка: делёж фонда до кредитов. Сбой акции не должен ломать розыгрыш.
+        # Корпоратив банка: просроченный делёж, если таймер потерялся при рестарте. Сбой акции не должен ломать розыгрыш.
         party_result = None
         if config.constants.bank_party_enabled:
             from bot.handlers.game import bank_party_service

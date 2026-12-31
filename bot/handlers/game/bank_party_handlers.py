@@ -3,8 +3,9 @@ import asyncio
 import logging
 import random
 import re
+from datetime import datetime
 from html import escape as html_escape
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Set
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 
@@ -15,10 +16,11 @@ from bot.handlers.game.bank_party_service import (
     count_guests,
     join_party,
     open_party,
+    settle_party,
 )
-from bot.handlers.game.commands import ensure_game
+from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.config import get_config
-from bot.handlers.game.result_keyboard_service import safe_edit_reply_markup
+from bot.handlers.game.result_keyboard_service import _default_session_factory, safe_edit_reply_markup
 from bot.handlers.game.text_static import (
     BANK_PARTY_ALL_FELL,
     BANK_PARTY_ANNOUNCEMENT,
@@ -39,6 +41,9 @@ from bot.utils import ECallbackContext
 logger = logging.getLogger(__name__)
 
 BANK_PARTY_FRAME_DELAY = 2
+
+# Ссылки держат задачи живыми до конца акции.
+_finish_tasks: Set[asyncio.Task] = set()
 _CALLBACK_RE = re.compile(r'^bankparty_(\d+)_(wall|table)$')
 
 
@@ -49,9 +54,45 @@ def build_party_keyboard(party_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-def render_announcement(pot: int, guests: int) -> str:
-    text = BANK_PARTY_ANNOUNCEMENT.format(pot=pot)
+def render_announcement(pot: int, guests: int, minutes: int) -> str:
+    text = BANK_PARTY_ANNOUNCEMENT.format(pot=pot, minutes=minutes)
     return text + BANK_PARTY_GUESTS.format(count=guests) if guests else text
+
+
+def _duration_minutes(party: BankParty) -> int:
+    return round((party.ends_at - party.created_at).total_seconds() / 60)
+
+
+async def finish_party(bot, chat_id: int, game_id: int, db) -> bool:
+    """Разделить фонд, если время вышло, и показать итог. Повторный вызов ничего не делает."""
+    result = settle_party(db, game_id, current_datetime().year)
+    db.commit()
+    if result is None:
+        return False
+    await announce_party_result(bot, chat_id, result, load_party_names(db, result))
+    return True
+
+
+async def _finish_party_after(bot, chat_id: int, game_id: int, delay: float, session_factory) -> None:
+    try:
+        await asyncio.sleep(delay)
+        with session_factory() as db:
+            await finish_party(bot, chat_id, game_id, db)
+    except Exception:
+        logger.exception("Could not finish bank party in game %s", game_id)
+
+
+def schedule_finish(bot, chat_id: int, party: BankParty, session_factory=None) -> asyncio.Task:
+    """
+    Таймер живёт в памяти. После рестарта бота итог подведёт нажатие кнопки, /bankparty или /pidor.
+    """
+    delay = max(0.0, (party.ends_at - datetime.utcnow()).total_seconds()) + 1
+    task = asyncio.create_task(_finish_party_after(
+        bot, chat_id, party.game_id, delay, session_factory or _default_session_factory,
+    ))
+    _finish_tasks.add(task)
+    task.add_done_callback(_finish_tasks.discard)
+    return task
 
 
 def _is_allowed(constants, username) -> bool:
@@ -71,13 +112,18 @@ async def bankparty_cmd(update: Update, context: ECallbackContext):
         return
 
     db = context.db_session
-    party, reason = open_party(db, context.game.id, context.tg_user.id, constants.bank_party_pot)
+    if await finish_party(context.bot, chat.id, context.game.id, db):
+        return
+    party, _ = open_party(
+        db, context.game.id, context.tg_user.id, constants.bank_party_pot, constants.bank_party_minutes,
+    )
     if party is None:
         await chat.send_message(BANK_PARTY_NOT_ENOUGH.format(pot=constants.bank_party_pot))
         return
+    schedule_finish(context.bot, chat.id, party)
     old_message_id = party.message_id
     message = await chat.send_message(
-        render_announcement(party.pot, count_guests(db, party.id)), parse_mode="HTML",
+        render_announcement(party.pot, count_guests(db, party.id), _duration_minutes(party)), parse_mode="HTML",
         reply_markup=build_party_keyboard(party.id),
     )
     party.message_id = message.message_id
@@ -108,10 +154,11 @@ async def handle_bank_party_callback(update: Update, context: ECallbackContext):
         party = db.get(BankParty, party_id)
         await safe_edit_reply_markup(
             query.edit_message_text, build_party_keyboard(party_id),
-            text=render_announcement(party.pot, count_guests(db, party_id)), parse_mode="HTML",
+            text=render_announcement(party.pot, count_guests(db, party_id), _duration_minutes(party)), parse_mode="HTML",
         )
     elif reason == "closed":
         await safe_edit_reply_markup(query.edit_message_reply_markup, None)
+        await finish_party(context.bot, update.effective_chat.id, context.game.id, db)
 
 
 def load_party_names(db_session, result: BankPartyResult) -> Dict[int, str]:

@@ -85,6 +85,7 @@
     "jail_admin_usernames": [],
     "bank_party_enabled": false,
     "bank_party_pot": 500,
+    "bank_party_minutes": 15,
     "bank_party_usernames": []
   },
   "chat_overrides": {

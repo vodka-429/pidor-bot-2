@@ -53,6 +53,7 @@ gameConfig:
       jail_admin_usernames: [kanst9]
       bank_party_enabled: true
       bank_party_pot: 50
+      bank_party_minutes: 1
       bank_party_usernames: [kanst9]
     "-1001392307997":
       random_start_enabled: true
