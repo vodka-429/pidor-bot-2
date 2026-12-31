@@ -6,7 +6,8 @@ import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from bot.app.models import (
-    BankParty, BankPartyGuest, ChatBank, Game, GamePlayer, GamePlayerEffect, PidorCoinTransaction, TGUser,
+    BankParty, BankPartyGuest, ChatBank, Game, GamePlayer, GamePlayerEffect, GameResult,
+    PidorCoinTransaction, TGUser,
 )
 from bot.handlers.game import bank_party_handlers as handlers
 from bot.handlers.game import bank_party_service as service
@@ -40,6 +41,7 @@ def env(mocker):
         ):
             mocker.patch(target, return_value=config)
         mocker.patch.object(handlers, "BANK_PARTY_FRAME_DELAY", 0)
+        mocker.patch("bot.handlers.game.commands.get_active_players", return_value=players)
         mocker.patch(
             "bot.handlers.game.commands.current_datetime", return_value=datetime(2027, 1, 1, 12, tzinfo=MOSCOW_TZ),
         )
@@ -157,10 +159,6 @@ async def test_command_button_and_draw(env, caplog):
 
     await pidor_cmd(env.update, env.context)
     assert not [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
-    print("PARTY", env.db.exec(select(BankParty)).all(), env.db.exec(select(BankPartyGuest)).all())
-    print("COINS", env.db.exec(select(PidorCoinTransaction)).all())
-    print("CHAT", env.chat.send_message.await_args_list, env.update.message.reply_markdown_v2.await_args_list)
-    print("BOT", env.context.bot.send_message.await_args_list)
     paid = env.db.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == "bank_party")).one()
     assert (paid.user_id, paid.amount) == (env.players[0].id, 500)
     texts = [call.args[1] for call in env.context.bot.send_message.await_args_list]
@@ -172,5 +170,6 @@ async def test_party_failure_does_not_break_draw(env, mocker):
     service.open_party(env.db, env.game.id, env.players[0].id, 500)
     mocker.patch.object(service, "settle_party", side_effect=RuntimeError("boom"))
     await pidor_cmd(env.update, env.context)
+    assert env.db.exec(select(GameResult)).one().day == 1
     assert env.db.exec(select(BankParty)).one().status == "open"
     assert bank_balance(env) == 889
