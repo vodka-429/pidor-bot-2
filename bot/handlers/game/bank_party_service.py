@@ -9,6 +9,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from bot.app.models import (
+    BANK_PARTY_CHOICE_TABLE,
     BANK_PARTY_STATUS_OPEN,
     BANK_PARTY_STATUS_SETTLED,
     BankParty,
@@ -23,31 +24,57 @@ logger = logging.getLogger(__name__)
 
 _random = secrets.SystemRandom()
 
+# Танцующий падает в половине случаев, поэтому устоявшему положен двойной вес.
+TABLE_WEIGHT = 2
+
+
+@dataclass
+class GuestShare:
+    """Итог гостя. fell - танцевал на столе и упал (доля 0)."""
+    user_id: int
+    choice: str
+    amount: int = 0
+    fell: bool = False
+
 
 @dataclass
 class BankPartyResult:
-    """Итог акции: доли по убыванию. Пустой список - никто не пришёл, фонд вернулся в банк."""
+    """Итог акции: доли по убыванию. returned - сколько вернулось в банк (никто не пришёл или все упали)."""
     party_id: int
     message_id: Optional[int]
     pot: int
-    shares: List[Tuple[int, int]] = field(default_factory=list)  # (user_id, amount)
+    shares: List[GuestShare] = field(default_factory=list)
+    returned: int = 0
 
 
-def split_pot(pot: int, count: int) -> List[int]:
+def split_pot(pot: int, weights: List[int]) -> List[int]:
     """
-    Разделить фонд на count случайных кусков, каждый не меньше 1 койна.
+    Разделить фонд случайными кусками, каждый не меньше 1 койна.
 
-    Все способы разрезать фонд равновероятны, поэтому шансы участников одинаковы.
+    Средний кусок примерно пропорционален весу, при равных весах шансы одинаковы.
     Если гостей больше, чем койнов, случайным гостям достаётся по 1, остальным 0.
     """
-    if count <= 0:
+    count = len(weights)
+    if count == 0:
         return []
     if pot < count:
         shares = [1] * pot + [0] * (count - pot)
         _random.shuffle(shares)
         return shares
-    cuts = [0] + sorted(_random.sample(range(1, pot), count - 1)) + [pot]
-    return [right - left for left, right in zip(cuts, cuts[1:])]
+    draws = [_random.expovariate(1) * weight for weight in weights]
+    total = sum(draws)
+    spare = pot - count
+    exact = [draw * spare / total for draw in draws]
+    shares = [1 + int(value) for value in exact]
+    # Койны, потерянные на округлении, получают куски с наибольшим остатком.
+    order = sorted(range(count), key=lambda i: exact[i] - int(exact[i]), reverse=True)
+    for index in order[:pot - sum(shares)]:
+        shares[index] += 1
+    return shares
+
+
+def dancer_falls() -> bool:
+    return _random.random() < 0.5
 
 
 def get_open_party(db_session, game_id: int) -> Optional[BankParty]:
@@ -94,8 +121,8 @@ def open_party(db_session, game_id: int, opener_id: int, pot: int) -> Tuple[Opti
     return party, "opened"
 
 
-def join_party(db_session, game_id: int, user_id: int, party_id: int) -> Tuple[bool, str]:
-    """Записать игрока. Причины отказа: closed, not_registered, already_joined."""
+def join_party(db_session, game_id: int, user_id: int, party_id: int, choice: str) -> Tuple[bool, str]:
+    """Записать игрока с выбором wall или table. Причины отказа: closed, not_registered, already_joined."""
     lock_game(db_session, game_id)
     party = db_session.exec(
         select(BankParty)
@@ -114,7 +141,7 @@ def join_party(db_session, game_id: int, user_id: int, party_id: int) -> Tuple[b
     )).first() is not None:
         reason = "already_joined"
     else:
-        db_session.add(BankPartyGuest(party_id=party_id, user_id=user_id))
+        db_session.add(BankPartyGuest(party_id=party_id, user_id=user_id, choice=choice))
     db_session.commit()
     return reason == "joined", reason
 
@@ -132,19 +159,32 @@ def settle_party(db_session, game_id: int, year: int) -> Optional[BankPartyResul
     party.settled_at = datetime.utcnow()
     db_session.add(party)
 
-    if not guests:
+    shares = [
+        GuestShare(guest.user_id, guest.choice, fell=guest.choice == BANK_PARTY_CHOICE_TABLE and dancer_falls())
+        for guest in guests
+    ]
+    standing = [share for share in shares if not share.fell]
+    weights = [TABLE_WEIGHT if share.choice == BANK_PARTY_CHOICE_TABLE else 1 for share in standing]
+    for share, amount in zip(standing, split_pot(party.pot, weights)):
+        share.amount = amount
+        if amount > 0:
+            add_coins(db_session, game_id, share.user_id, amount, year, "bank_party", auto_commit=False)
+    for guest, share in zip(guests, shares):
+        guest.amount = share.amount
+        db_session.add(guest)
+
+    returned = 0 if standing else party.pot
+    if returned:
         bank = get_or_create_chat_bank(db_session, game_id, auto_commit=False)
-        bank.balance += party.pot
+        bank.balance += returned
         bank.updated_at = datetime.utcnow()
         db_session.add(bank)
 
-    shares = []
-    for guest, amount in zip(guests, split_pot(party.pot, len(guests))):
-        guest.amount = amount
-        db_session.add(guest)
-        if amount > 0:
-            add_coins(db_session, game_id, guest.user_id, amount, year, "bank_party", auto_commit=False)
-        shares.append((guest.user_id, amount))
-    shares.sort(key=lambda item: -item[1])
-    logger.info("Bank party %s settled: game=%s pot=%s guests=%s", party.id, game_id, party.pot, len(guests))
-    return BankPartyResult(party_id=party.id, message_id=party.message_id, pot=party.pot, shares=shares)
+    shares.sort(key=lambda share: -share.amount)
+    logger.info(
+        "Bank party %s settled: game=%s pot=%s guests=%s returned=%s",
+        party.id, game_id, party.pot, len(guests), returned,
+    )
+    return BankPartyResult(
+        party_id=party.id, message_id=party.message_id, pot=party.pot, shares=shares, returned=returned,
+    )

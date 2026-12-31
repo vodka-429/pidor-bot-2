@@ -59,17 +59,48 @@ def bank_balance(env):
     return env.db.exec(select(ChatBank)).one().balance
 
 
-@pytest.mark.parametrize("pot,count", [(500, 1), (500, 27), (5, 5), (500, 500)])
-def test_split_gives_everything_and_at_least_one(pot, count):
-    shares = service.split_pot(pot, count)
-    assert len(shares) == count
+@pytest.mark.parametrize("pot,weights", [
+    (500, [1]), (500, [1, 2] * 13), (5, [1] * 5), (500, [2] * 500),
+])
+def test_split_gives_everything_and_at_least_one(pot, weights):
+    shares = service.split_pot(pot, weights)
+    assert len(shares) == len(weights)
     assert sum(shares) == pot
     assert min(shares) >= 1
 
 
 def test_split_edge_cases():
-    assert service.split_pot(500, 0) == []
-    assert sorted(service.split_pot(2, 4)) == [0, 0, 1, 1]
+    assert service.split_pot(500, []) == []
+    assert sorted(service.split_pot(2, [1, 2, 1, 2])) == [0, 0, 1, 1]
+
+
+def join(env, player, party, choice="wall"):
+    return service.join_party(env.db, env.game.id, player.id, party.id, choice)
+
+
+def test_fallen_dancer_gets_nothing_and_pot_is_shared(env, mocker):
+    falls = mocker.patch.object(service, "dancer_falls", side_effect=[True, False])
+    party, _ = service.open_party(env.db, env.game.id, env.players[0].id, 500)
+    for player, choice in zip(env.players, ["table", "table", "wall"]):
+        assert join(env, player, party, choice) == (True, "joined")
+    result = service.settle_party(env.db, env.game.id, 2027)
+    assert falls.call_count == 2
+    by_user = {share.user_id: share for share in result.shares}
+    fallen = by_user[env.players[0].id]
+    assert (fallen.fell, fallen.amount) == (True, 0)
+    assert sum(share.amount for share in result.shares) == 500
+    assert get_balance(env.db, env.game.id, env.players[0].id) == 0
+    assert bank_balance(env) == 889
+
+
+def test_everyone_fell_returns_pot(env, mocker):
+    mocker.patch.object(service, "dancer_falls", return_value=True)
+    party, _ = service.open_party(env.db, env.game.id, env.players[0].id, 500)
+    join(env, env.players[0], party, "table")
+    result = service.settle_party(env.db, env.game.id, 2027)
+    assert result.returned == 500
+    assert bank_balance(env) == 1389
+    assert "рухнули все" in handlers.format_party_result(result, {})
 
 
 def test_full_cycle_keeps_total_supply(env):
@@ -77,20 +108,20 @@ def test_full_cycle_keeps_total_supply(env):
     assert reason == "opened"
     assert bank_balance(env) == 889
     for player in env.players:
-        assert service.join_party(env.db, env.game.id, player.id, party.id) == (True, "joined")
-    assert service.join_party(env.db, env.game.id, env.players[0].id, party.id) == (False, "already_joined")
+        assert service.join_party(env.db, env.game.id, player.id, party.id, "wall") == (True, "joined")
+    assert service.join_party(env.db, env.game.id, env.players[0].id, party.id, "wall") == (False, "already_joined")
 
     result = service.settle_party(env.db, env.game.id, 2027)
     env.db.commit()
-    amounts = [amount for _, amount in result.shares]
+    amounts = [share.amount for share in result.shares]
     assert sum(amounts) == 500
     assert amounts == sorted(amounts, reverse=True)
     assert bank_balance(env) == 889
-    for user_id, amount in result.shares:
-        assert get_balance(env.db, env.game.id, user_id) == amount
+    for share in result.shares:
+        assert get_balance(env.db, env.game.id, share.user_id) == share.amount
     assert {guest.amount for guest in env.db.exec(select(BankPartyGuest)).all()} == set(amounts)
     assert service.settle_party(env.db, env.game.id, 2027) is None
-    assert service.join_party(env.db, env.game.id, env.players[0].id, party.id) == (False, "closed")
+    assert service.join_party(env.db, env.game.id, env.players[0].id, party.id, "wall") == (False, "closed")
 
 
 def test_nobody_came_returns_pot(env):
@@ -116,18 +147,19 @@ def test_inactive_and_foreign_players_cannot_join(env):
     link.is_active = False
     env.db.add(link)
     env.db.commit()
-    assert service.join_party(env.db, env.game.id, env.players[1].id, party.id) == (False, "not_registered")
-    assert service.join_party(env.db, env.game.id, 999, party.id) == (False, "not_registered")
-    assert service.join_party(env.db, env.game.id + 1, env.players[0].id, party.id) == (False, "closed")
+    assert service.join_party(env.db, env.game.id, env.players[1].id, party.id, "wall") == (False, "not_registered")
+    assert service.join_party(env.db, env.game.id, 999, party.id, "wall") == (False, "not_registered")
+    assert service.join_party(env.db, env.game.id + 1, env.players[0].id, party.id, "wall") == (False, "closed")
 
 
 def test_result_text_escapes_names_and_picks_stories():
-    result = service.BankPartyResult(1, None, 100, [(1, 60), (2, 32), (3, 5), (4, 2), (5, 1)])
+    result = service.BankPartyResult(1, None, 100, [
+        service.GuestShare(1, "wall", 60), service.GuestShare(2, "table", 24), service.GuestShare(3, "wall", 14),
+        service.GuestShare(4, "wall", 2), service.GuestShare(5, "table", 0, fell=True),
+    ])
     text = handlers.format_party_result(result, {1: "<A>", 2: "B", 3: "C", 4: "D", 5: "E"})
-    assert "👑 <b>&lt;A&gt;</b>" in text
-    assert "💃 <b>B</b>" in text
-    assert "🧦 <b>C</b>" in text
-    assert "🪨 <b>E</b>" in text
+    for line in ("👑 <b>&lt;A&gt;</b>", "🕺 <b>B</b>", "🥂 <b>C</b>", "🧦 <b>D</b>", "🤕 <b>E</b>"):
+        assert line in text
 
 
 @pytest.mark.asyncio
@@ -150,11 +182,13 @@ async def test_command_button_and_draw(env, caplog):
     await handlers.bankparty_cmd(env.update, env.context)  # повтор только переотправляет объявление
     assert bank_balance(env) == 889
 
-    query = SimpleNamespace(data=f"bankparty_{party.id}", answer=AsyncMock(), edit_message_reply_markup=AsyncMock())
+    query = SimpleNamespace(data=f"bankparty_{party.id}_wall", answer=AsyncMock(), edit_message_text=AsyncMock())
     env.update.callback_query = query
     await handlers.handle_bank_party_callback(env.update, env.context)
-    markup = query.edit_message_reply_markup.await_args.kwargs["reply_markup"]
-    assert markup.inline_keyboard[0][0].text.endswith("(1)")
+    edited = query.edit_message_text.await_args.kwargs
+    assert "Гостей: 1" in edited["text"]
+    assert len(edited["reply_markup"].inline_keyboard) == 2
+    query.answer.assert_awaited_once_with(handlers.BANK_PARTY_JOIN_ANSWERS["wall"], show_alert=True)
 
     await pidor_cmd(env.update, env.context)
     assert not [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]

@@ -7,9 +7,10 @@ from typing import Callable, Dict
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 
-from bot.app.models import TGUser
+from bot.app.models import BankParty, TGUser
 from bot.handlers.game.bank_party_service import (
     BankPartyResult,
+    GuestShare,
     count_guests,
     join_party,
     open_party,
@@ -18,10 +19,12 @@ from bot.handlers.game.commands import ensure_game
 from bot.handlers.game.config import get_config
 from bot.handlers.game.result_keyboard_service import safe_edit_reply_markup
 from bot.handlers.game.text_static import (
+    BANK_PARTY_ALL_FELL,
     BANK_PARTY_ANNOUNCEMENT,
-    BANK_PARTY_BUTTON,
+    BANK_PARTY_BUTTONS,
     BANK_PARTY_EMPTY,
     BANK_PARTY_FRAMES,
+    BANK_PARTY_GUESTS,
     BANK_PARTY_JOIN_ANSWERS,
     BANK_PARTY_NOT_ALLOWED,
     BANK_PARTY_NOT_ENOUGH,
@@ -34,12 +37,19 @@ from bot.utils import ECallbackContext
 logger = logging.getLogger(__name__)
 
 BANK_PARTY_FRAME_DELAY = 2
-_CALLBACK_RE = re.compile(r'^bankparty_(\d+)$')
+_CALLBACK_RE = re.compile(r'^bankparty_(\d+)_(wall|table)$')
 
 
-def build_party_keyboard(party_id: int, guests: int) -> InlineKeyboardMarkup:
-    text = f"{BANK_PARTY_BUTTON} ({guests})" if guests else BANK_PARTY_BUTTON
-    return InlineKeyboardMarkup([[InlineKeyboardButton(text, callback_data=f"bankparty_{party_id}")]])
+def build_party_keyboard(party_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(title, callback_data=f"bankparty_{party_id}_{choice}")]
+        for choice, title in BANK_PARTY_BUTTONS.items()
+    ])
+
+
+def render_announcement(pot: int, guests: int) -> str:
+    text = BANK_PARTY_ANNOUNCEMENT.format(pot=pot)
+    return text + BANK_PARTY_GUESTS.format(count=guests) if guests else text
 
 
 def _is_allowed(constants, username) -> bool:
@@ -65,8 +75,8 @@ async def bankparty_cmd(update: Update, context: ECallbackContext):
         return
     old_message_id = party.message_id
     message = await chat.send_message(
-        BANK_PARTY_ANNOUNCEMENT.format(pot=party.pot), parse_mode="HTML",
-        reply_markup=build_party_keyboard(party.id, count_guests(db, party.id)),
+        render_announcement(party.pot, count_guests(db, party.id)), parse_mode="HTML",
+        reply_markup=build_party_keyboard(party.id),
     )
     party.message_id = message.message_id
     db.add(party)
@@ -79,42 +89,45 @@ async def bankparty_cmd(update: Update, context: ECallbackContext):
 
 @ensure_game
 async def handle_bank_party_callback(update: Update, context: ECallbackContext):
-    """Кнопка «Я там был»."""
+    """Кнопки выбора: у стенки или на столе."""
     query = update.callback_query
     match = _CALLBACK_RE.match(query.data or "")
     if match is None:
         await query.answer()
         return
-    party_id = int(match.group(1))
+    party_id, choice = int(match.group(1)), match.group(2)
     db = context.db_session
-    joined, reason = join_party(db, context.game.id, context.tg_user.id, party_id)
-    guests = count_guests(db, party_id) if joined else 0
+    joined, reason = join_party(db, context.game.id, context.tg_user.id, party_id, choice)
     try:
-        await query.answer(BANK_PARTY_JOIN_ANSWERS[reason], show_alert=True)
+        await query.answer(BANK_PARTY_JOIN_ANSWERS[choice if joined else reason], show_alert=True)
     except Exception as e:
         logger.warning("Could not answer bank party callback: %s", e)
     if joined:
-        await safe_edit_reply_markup(query.edit_message_reply_markup, build_party_keyboard(party_id, guests))
+        party = db.get(BankParty, party_id)
+        await safe_edit_reply_markup(
+            query.edit_message_text, build_party_keyboard(party_id),
+            text=render_announcement(party.pot, count_guests(db, party_id)), parse_mode="HTML",
+        )
     elif reason == "closed":
         await safe_edit_reply_markup(query.edit_message_reply_markup, None)
 
 
 def load_party_names(db_session, result: BankPartyResult) -> Dict[int, str]:
     names = {}
-    for user_id, _ in result.shares:
-        user = db_session.get(TGUser, user_id)
-        names[user_id] = user.full_username() if user is not None else "?"
+    for share in result.shares:
+        user = db_session.get(TGUser, share.user_id)
+        names[share.user_id] = user.full_username() if user is not None else "?"
     return names
 
 
-def _story(index: int, amount: int, average: float) -> str:
+def _story(index: int, share: GuestShare, average: float) -> str:
+    if share.fell:
+        return BANK_PARTY_STORIES["fell"]
     if index == 0:
         return BANK_PARTY_STORIES["top"]
-    if amount <= 1:
-        return BANK_PARTY_STORIES["last"]
-    if amount >= 1.5 * average:
-        return BANK_PARTY_STORIES["big"]
-    if amount >= 0.5 * average:
+    if share.choice == "table":
+        return BANK_PARTY_STORIES["danced"]
+    if share.amount >= 0.5 * average:
         return BANK_PARTY_STORIES["medium"]
     return BANK_PARTY_STORIES["small"]
 
@@ -124,11 +137,15 @@ def format_party_result(result: BankPartyResult, names: Dict[int, str]) -> str:
         return BANK_PARTY_EMPTY.format(pot=result.pot)
     average = result.pot / len(result.shares)
     lines = [
-        _story(index, amount, average).format(user=html_escape(names.get(user_id, "?")), amount=amount)
-        for index, (user_id, amount) in enumerate(result.shares)
+        _story(index, share, average).format(
+            user=html_escape(names.get(share.user_id, "?")), amount=share.amount,
+        )
+        for index, share in enumerate(result.shares)
     ]
     return "\n\n".join([
-        BANK_PARTY_RESULT_HEADER.format(pot=result.pot), "\n".join(lines), BANK_PARTY_RESULT_FOOTER,
+        BANK_PARTY_RESULT_HEADER.format(pot=result.pot),
+        "\n".join(lines),
+        BANK_PARTY_ALL_FELL.format(pot=result.pot) if result.returned else BANK_PARTY_RESULT_FOOTER,
     ])
 
 

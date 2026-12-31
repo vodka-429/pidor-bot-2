@@ -653,6 +653,8 @@ class OfficerTerm(SQLModel, table=True):
 
 BANK_PARTY_STATUS_OPEN = "open"
 BANK_PARTY_STATUS_SETTLED = "settled"
+BANK_PARTY_CHOICE_WALL = "wall"
+BANK_PARTY_CHOICE_TABLE = "table"
 
 
 class BankParty(SQLModel, table=True):
@@ -680,6 +682,7 @@ class BankPartyGuest(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     party_id: int = Field(foreign_key="bankparty.id", nullable=False)
     user_id: int = Field(foreign_key="tguser.id", nullable=False)
+    choice: str = Field(nullable=False)  # wall | table
     amount: Optional[int] = Field(default=None)
     created_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
 

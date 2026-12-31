@@ -233,7 +233,7 @@ def init_dispatcher(application: Application, db_engine):
 
     # Bank party (one-off event) handlers
     application.add_handler(CommandHandler('bankparty', bankparty_cmd, filters=ne))
-    application.add_handler(CallbackQueryHandler(handle_bank_party_callback, pattern=r'^bankparty_\d+$'))
+    application.add_handler(CallbackQueryHandler(handle_bank_party_callback, pattern=r'^bankparty_\d+_(wall|table)$'))
 
     # Totalizator shop handler
     application.add_handler(CallbackQueryHandler(handle_shop_totalizator_callback, pattern=r'^shop_totalizator_\d+$'))
