@@ -22,14 +22,14 @@ from bot.handlers.game.commands import current_datetime, ensure_game
 from bot.handlers.game.config import get_config
 from bot.handlers.game.result_keyboard_service import _default_session_factory, safe_edit_reply_markup
 from bot.handlers.game.text_static import (
-    BANK_PARTY_ALL_FELL,
     BANK_PARTY_ANNOUNCEMENT,
     BANK_PARTY_BUTTONS,
     BANK_PARTY_EMPTY,
     BANK_PARTY_FRAMES,
     BANK_PARTY_GUESTS,
+    BANK_PARTY_ICONS,
     BANK_PARTY_JOIN_ANSWERS,
-    BANK_PARTY_LINES,
+    BANK_PARTY_LINE,
     BANK_PARTY_NOT_ALLOWED,
     BANK_PARTY_NOT_ENOUGH,
     BANK_PARTY_QUOTES,
@@ -137,7 +137,7 @@ async def bankparty_cmd(update: Update, context: ECallbackContext):
 
 @ensure_game
 async def handle_bank_party_callback(update: Update, context: ECallbackContext):
-    """Кнопки выбора: у стенки или на столе."""
+    """Кнопки выбора: ровный кусок или случайный."""
     query = update.callback_query
     match = _CALLBACK_RE.match(query.data or "")
     if match is None:
@@ -170,24 +170,22 @@ def load_party_names(db_session, result: BankPartyResult) -> Dict[int, str]:
 
 
 def _line_kind(index: int, share: GuestShare, average: float) -> str:
-    if share.fell:
-        return "fell"
     if index == 0:
         return "top"
-    if share.choice == "table":
-        return "danced"
-    return "medium" if share.amount >= 0.5 * average else "small"
+    if share.choice == "wall":
+        return "medium"
+    return "danced" if share.amount >= 0.5 * average else "small"
 
 
-def _pick_quotes(kinds: List[str]) -> List[str]:
+def _deal_quotes(kinds: List[str]) -> List[str]:
     """Случайная цитата к каждой строке; повторы внутри группы только когда цитаты кончились."""
     decks: Dict[str, List[str]] = {}
-    quotes = []
+    dealt = []
     for kind in kinds:
         if not decks.get(kind):
             decks[kind] = random.sample(BANK_PARTY_QUOTES[kind], len(BANK_PARTY_QUOTES[kind]))
-        quotes.append(decks[kind].pop())
-    return quotes
+        dealt.append(decks[kind].pop())
+    return dealt
 
 
 def format_party_result(result: BankPartyResult, names: Dict[int, str]) -> str:
@@ -196,15 +194,16 @@ def format_party_result(result: BankPartyResult, names: Dict[int, str]) -> str:
     average = result.pot / len(result.shares)
     kinds = [_line_kind(index, share, average) for index, share in enumerate(result.shares)]
     lines = [
-        BANK_PARTY_LINES[kind].format(
-            user=html_escape(names.get(share.user_id, "?")), amount=share.amount,
-        ) + "\n" + quote
-        for kind, share, quote in zip(kinds, result.shares, _pick_quotes(kinds))
+        BANK_PARTY_LINE.format(
+            icon=BANK_PARTY_ICONS[kind], user=html_escape(names.get(share.user_id, "?")),
+            amount=share.amount, quote=quote,
+        )
+        for kind, share, quote in zip(kinds, result.shares, _deal_quotes(kinds))
     ]
     return "\n\n".join([
         BANK_PARTY_RESULT_HEADER.format(pot=result.pot),
         "\n\n".join(lines),
-        BANK_PARTY_ALL_FELL.format(pot=result.pot) if result.returned else BANK_PARTY_RESULT_FOOTER,
+        BANK_PARTY_RESULT_FOOTER,
     ])
 
 
