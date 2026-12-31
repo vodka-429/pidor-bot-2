@@ -27,14 +27,14 @@ from bot.handlers.game.text_static import (
     BANK_PARTY_EMPTY,
     BANK_PARTY_FRAMES,
     BANK_PARTY_GUESTS,
+    BANK_PARTY_ICONS,
     BANK_PARTY_JOIN_ANSWERS,
-    BANK_PARTY_MAX_QUOTES,
+    BANK_PARTY_LINE,
     BANK_PARTY_NOT_ALLOWED,
     BANK_PARTY_NOT_ENOUGH,
     BANK_PARTY_QUOTES,
     BANK_PARTY_RESULT_FOOTER,
     BANK_PARTY_RESULT_HEADER,
-    BANK_PARTY_STORIES,
 )
 from bot.utils import ECallbackContext
 
@@ -177,13 +177,13 @@ def _line_kind(index: int, share: GuestShare, average: float) -> str:
     return "danced" if share.amount >= 0.5 * average else "small"
 
 
-def _deal(phrases: Dict[str, List[str]], kinds: List[str]) -> List[str]:
-    """Случайная фраза к каждой строке; повторы внутри группы только когда фразы кончились."""
+def _deal_quotes(kinds: List[str]) -> List[str]:
+    """Случайная цитата к каждой строке; повторы внутри группы только когда цитаты кончились."""
     decks: Dict[str, List[str]] = {}
     dealt = []
     for kind in kinds:
         if not decks.get(kind):
-            decks[kind] = random.sample(phrases[kind], len(phrases[kind]))
+            decks[kind] = random.sample(BANK_PARTY_QUOTES[kind], len(BANK_PARTY_QUOTES[kind]))
         dealt.append(decks[kind].pop())
     return dealt
 
@@ -194,11 +194,12 @@ def format_party_result(result: BankPartyResult, names: Dict[int, str]) -> str:
     average = result.pot / len(result.shares)
     kinds = [_line_kind(index, share, average) for index, share in enumerate(result.shares)]
     lines = [
-        story.format(user=html_escape(names.get(share.user_id, "?")), amount=share.amount)
-        for story, share in zip(_deal(BANK_PARTY_STORIES, kinds), result.shares)
+        BANK_PARTY_LINE.format(
+            icon=BANK_PARTY_ICONS[kind], user=html_escape(names.get(share.user_id, "?")),
+            amount=share.amount, quote=quote,
+        )
+        for kind, share, quote in zip(kinds, result.shares, _deal_quotes(kinds))
     ]
-    for index, quote in enumerate(_deal(BANK_PARTY_QUOTES, kinds)[:BANK_PARTY_MAX_QUOTES]):
-        lines[index] += "\n" + quote
     return "\n\n".join([
         BANK_PARTY_RESULT_HEADER.format(pot=result.pot),
         "\n\n".join(lines),
