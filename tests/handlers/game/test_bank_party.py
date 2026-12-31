@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ from bot.handlers.game import bank_party_service as service
 from bot.handlers.game.coin_service import get_balance
 from bot.handlers.game.commands import pidor_cmd
 from bot.handlers.game.config import ChatConfig, GameConstants
+from bot.handlers.game.draw_schedule_service import MOSCOW_TZ
 
 
 @pytest.fixture
@@ -38,6 +40,9 @@ def env(mocker):
         ):
             mocker.patch(target, return_value=config)
         mocker.patch.object(handlers, "BANK_PARTY_FRAME_DELAY", 0)
+        mocker.patch(
+            "bot.handlers.game.commands.current_datetime", return_value=datetime(2027, 1, 1, 12, tzinfo=MOSCOW_TZ),
+        )
         chat = SimpleNamespace(id=-1, send_message=AsyncMock(return_value=SimpleNamespace(message_id=77)))
         update = SimpleNamespace(
             effective_chat=chat, effective_user=SimpleNamespace(username="boss"),
@@ -137,7 +142,7 @@ async def test_command_requires_listed_username_and_flag(env):
 
 
 @pytest.mark.asyncio
-async def test_command_button_and_draw(env):
+async def test_command_button_and_draw(env, caplog):
     await handlers.bankparty_cmd(env.update, env.context)
     party = env.db.exec(select(BankParty)).one()
     assert party.message_id == 77
@@ -151,6 +156,7 @@ async def test_command_button_and_draw(env):
     assert markup.inline_keyboard[0][0].text.endswith("(1)")
 
     await pidor_cmd(env.update, env.context)
+    assert not [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
     paid = env.db.exec(select(PidorCoinTransaction).where(PidorCoinTransaction.reason == "bank_party")).one()
     assert (paid.user_id, paid.amount) == (env.players[0].id, 500)
     texts = [call.args[1] for call in env.context.bot.send_message.await_args_list]
