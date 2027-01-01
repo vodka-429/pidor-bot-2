@@ -29,7 +29,6 @@ commands = [
     ('pidorcoinsstats', 'show pidorcoin stats for current year'),
     ('pidorshop', 'open pidorcoin shop'),
     ('roulette', 'open or show the casino table (beta)'),
-    # ('bankparty', 'start the one-off bank party event'),
     # ('meme', 'get some random meme'),
     # ('memeru', 'get some random russian meme'),
     # ('ttvideo', 'get video from tiktok'),
