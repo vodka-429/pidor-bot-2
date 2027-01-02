@@ -6,7 +6,7 @@ from telegram.ext import CallbackContext
 
 from bot.handlers.game.commands import pidorcoinsme_cmd, pidorcoinsstats_cmd
 from bot.app.models import TGUser, Game, PidorCoinTransaction
-from bot.handlers.game.coin_service import get_balance, get_leaderboard, get_leaderboard_by_year
+from bot.handlers.game.coin_service import get_balance, get_leaderboard
 
 
 @pytest.fixture
@@ -63,8 +63,8 @@ async def test_pidorcoinsme_cmd_zero_balance(mock_update, mock_context, mock_db_
 
 @pytest.mark.asyncio
 async def test_pidorcoinsstats_cmd_shows_leaderboard(mock_update, mock_context, mock_db_session, sample_players):
-    """Test that pidorcoinsstats_cmd shows leaderboard for current year."""
-    # Mock the get_leaderboard_by_year function to return sample data
+    """Test that pidorcoinsstats_cmd shows the all-time leaderboard."""
+    # Mock the get_leaderboard function to return sample data
     leaderboard_data = [
         (sample_players[0], 150),
         (sample_players[1], 100),
@@ -79,6 +79,7 @@ async def test_pidorcoinsstats_cmd_shows_leaderboard(mock_update, mock_context, 
     mock_update.effective_chat.send_message.assert_called_once()
     call_args = mock_update.effective_chat.send_message.call_args
     assert "Топ\\-50" in call_args[0][0]  # Check that leaderboard header is in the message
+    assert "за текущий год" not in call_args[0][0]
     assert "150" in call_args[0][0]  # Check that top player's coins are in the message
     assert "MarkdownV2" in call_args[1]["parse_mode"]
 
@@ -86,7 +87,7 @@ async def test_pidorcoinsstats_cmd_shows_leaderboard(mock_update, mock_context, 
 @pytest.mark.asyncio
 async def test_pidorcoinsstats_cmd_marks_only_players_with_deposit(mock_update, mock_context, mock_db_session, sample_players):
     """Только у игрока с открытым вкладом есть пометка 💼, а его сумма включает тело вклада."""
-    # Годовые суммы по транзакциям; патч вкладов виден и в get_leaderboard_by_year_with_deposits,
+    # Суммы по транзакциям; патч вкладов виден и в get_leaderboard_with_deposits,
     # поэтому у игрока 2 итог 50 + 100 = 150
     mock_db_session.exec.return_value.all.return_value = [
         (sample_players[0], 150),
@@ -110,7 +111,7 @@ async def test_pidorcoinsstats_cmd_marks_only_players_with_deposit(mock_update, 
 @pytest.mark.asyncio
 async def test_pidorcoinsstats_cmd_empty(mock_update, mock_context, mock_db_session, sample_players):
     """Test that pidorcoinsstats_cmd handles empty leaderboard correctly."""
-    # Mock the get_leaderboard_by_year function to return empty list
+    # Mock the get_leaderboard function to return empty list
     mock_db_session.exec.return_value.all.return_value = []
 
     with patch("bot.handlers.game.coin_service.get_open_deposit_amounts", return_value={}):

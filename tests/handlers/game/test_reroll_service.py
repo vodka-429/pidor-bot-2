@@ -1048,7 +1048,7 @@ def test_execute_reroll_self_pidor_coin_swap(mock_db_session, sample_players):
     swap = (rich, 5, 100, 95)
     seen = {}
 
-    def compute(db_session, game_id, year, winner, players, include_deposits=False):
+    def compute(db_session, game_id, winner, players, include_deposits=False):
         # Patched mocks are live here: record what was charged/awarded before the swap
         seen['spent'] = [c.args[5] for c in reroll_service.spend_coins.call_args_list]
         seen['added'] = [c.args[5] for c in reroll_service.add_coins.call_args_list]

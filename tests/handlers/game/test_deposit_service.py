@@ -18,8 +18,8 @@ from bot.app.models import (
 )
 from bot.handlers.game.coin_service import (
     get_balance,
-    get_leaderboard_by_year,
-    get_leaderboard_by_year_with_deposits,
+    get_leaderboard,
+    get_leaderboard_with_deposits,
 )
 from bot.handlers.game.config import ChatConfig, GameConstants
 from bot.handlers.game.deposit_service import (
@@ -613,10 +613,10 @@ def test_deposit_without_shortfall_is_not_arrested(deposit_session, env):
 @pytest.mark.unit
 def test_leaderboard_counts_open_deposits(deposit_session, env):
     session, game, players = deposit_session
-    _open(session, game, players[3], 50, 7, TODAY)             # годовая сумма игрока 3 стала 0
+    _open(session, game, players[3], 50, 7, TODAY)             # сумма транзакций игрока 3 стала 0
 
-    plain = dict((user.id, coins) for user, coins in get_leaderboard_by_year(session, game.id, YEAR))
-    with_deposits = get_leaderboard_by_year_with_deposits(session, game.id, YEAR)
+    plain = dict((user.id, coins) for user, coins in get_leaderboard(session, game.id))
+    with_deposits = get_leaderboard_with_deposits(session, game.id)
 
     assert plain[players[3].id] == 0
     assert dict((user.id, coins) for user, coins in with_deposits)[players[3].id] == 50
@@ -624,7 +624,7 @@ def test_leaderboard_counts_open_deposits(deposit_session, env):
 
 
 @pytest.mark.unit
-def test_leaderboard_includes_player_with_only_previous_year_coins(deposit_session, env):
+def test_leaderboard_deposit_opened_last_year_does_not_inflate_total(deposit_session, env):
     session, game, players = deposit_session
     saver = TGUser(tg_id=3999, username="saver", first_name="Saver")
     session.add(saver)
@@ -635,26 +635,27 @@ def test_leaderboard_includes_player_with_only_previous_year_coins(deposit_sessi
         game_id=game.id, user_id=saver.id, amount=500, year=YEAR - 1, reason="seed",
     ))
     session.commit()
+    before = dict((user.id, coins) for user, coins in get_leaderboard_with_deposits(session, game.id))
     _open(session, game, saver, 200, 7, date(2025, 12, 20))   # открыт в прошлом году
 
-    plain = [user.id for user, _ in get_leaderboard_by_year(session, game.id, YEAR)]
-    board = dict((user.id, coins) for user, coins in get_leaderboard_by_year_with_deposits(session, game.id, YEAR))
+    plain = dict((user.id, coins) for user, coins in get_leaderboard(session, game.id))
+    board = dict((user.id, coins) for user, coins in get_leaderboard_with_deposits(session, game.id))
 
-    assert saver.id not in plain
-    assert board[saver.id] == 200
+    assert plain[saver.id] == 300                             # на руках
+    assert before[saver.id] == board[saver.id] == 500         # 300 на руках + 200 на вкладе
 
 
 @pytest.mark.unit
 def test_leaderboard_without_deposits_is_unchanged(deposit_session, env):
     session, game, players = deposit_session
-    assert get_leaderboard_by_year_with_deposits(session, game.id, YEAR, limit=3) == \
-        get_leaderboard_by_year(session, game.id, YEAR, limit=3)
+    assert get_leaderboard_with_deposits(session, game.id, limit=3) == \
+        get_leaderboard(session, game.id, limit=3)
 
 
 @pytest.mark.unit
 def test_leaderboard_limit_applies_after_adding_deposits(deposit_session, env):
     session, game, players = deposit_session
     _open(session, game, players[3], 50, 7, TODAY)
-    board = get_leaderboard_by_year_with_deposits(session, game.id, YEAR, limit=2)
+    board = get_leaderboard_with_deposits(session, game.id, limit=2)
     assert len(board) == 2
     assert board[0][0].id == players[1].id

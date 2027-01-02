@@ -20,8 +20,8 @@ from bot.app.models import (
 from bot.handlers.game.coin_service import (
     compute_redistribution_swap,
     get_balance,
-    get_leaderboard_by_year,
-    get_leaderboard_by_year_with_deposits,
+    get_leaderboard,
+    get_leaderboard_with_deposits,
     get_open_credit_debts,
 )
 from bot.handlers.game.config import ChatConfig, GameConstants, get_config
@@ -509,8 +509,9 @@ def test_year_boundary_transactions_and_leaderboard(credit_session, env):
     opened = date(2026, 12, 31)
     _take(session, game, players[0], term=1, day=opened)
 
-    assert get_open_credit_debts(session, game.id, 2026) == {players[0].id: 51}
-    assert get_open_credit_debts(session, game.id, 2027) == {players[0].id: 1}
+    assert get_open_credit_debts(session, game.id) == {players[0].id: 51}
+    board = {user.id: coins for user, coins in get_leaderboard_with_deposits(session, game.id)}
+    assert board[players[0].id] == 99      # кошелёк 150 - долг 51
 
     _settle(session, game, date(2027, 1, 1))
 
@@ -520,12 +521,13 @@ def test_year_boundary_transactions_and_leaderboard(credit_session, env):
     assert sorted(tuple(row) for row in rows) == [
         ("credit_interest", 2027), ("credit_issue", 2026), ("credit_repay", 2026),
     ]
-    totals = {user.id: coins for user, coins in get_leaderboard_by_year(session, game.id, 2026)}
-    assert totals[players[0].id] == 100
+    assert get_open_credit_debts(session, game.id) == {}
+    totals = {user.id: coins for user, coins in get_leaderboard(session, game.id)}
+    assert totals[players[0].id] == 99     # 100 + 50 - 50 - 1, транзакции обоих лет
 
 
-def test_swap_is_capped_by_wallet_after_repaying_last_year_credit(credit_session, env):
-    """Возврат тела пишется годом выдачи, поэтому годовая сумма 2027 больше кошелька."""
+def test_swap_after_repaying_last_year_credit_uses_all_time_balance(credit_session, env):
+    """Кредит взят в 2026 и закрыт в 2027: своп считает транзакции обоих лет вместе."""
     session, game, players = credit_session
     rich = players[0]
     extra = []
@@ -539,15 +541,39 @@ def test_swap_is_capped_by_wallet_after_repaying_last_year_credit(credit_session
         extra.append(user)
     _take(session, game, rich, amount=50)
     _empty_wallet(session, game, rich)
-    _give(session, game, rich, 200, reason="pidor_win", year=2027)
+    _give(session, game, rich, 400, reason="pidor_win", year=2027)
     assert repay_credit(session, game.id, rich.id, date(2027, 1, 5))[1] == "repaid"
-    assert get_balance(session, game.id, rich.id) == 145
-    poor = extra[-1]  # без транзакций в 2027, последний в списке
+    assert get_balance(session, game.id, rich.id) == 345
+    poor = extra[-1]  # без транзакций, последний в списке
 
-    result = compute_redistribution_swap(session, game.id, 2027, poor, players + extra)
+    result = compute_redistribution_swap(session, game.id, poor, players + extra)
 
     rich_user, before, rich_coins, delta = result
-    assert (rich_user.id, before, rich_coins, delta) == (rich.id, 0, 195, 145)
+    assert (rich_user.id, before, rich_coins, delta) == (rich.id, 0, 345, 345)
+
+
+def test_swap_is_capped_by_wallet_when_rich_holds_last_year_deposit(credit_session, env):
+    """Вклад из прошлого года входит в богатство, но своп двигает только кошелёк."""
+    session, game, players = credit_session
+    rich = players[1]
+    extra = []
+    for index in range(6):
+        user = TGUser(tg_id=6000 + index, username=f"late{index}", first_name="Late")
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        session.add(GamePlayer(game_id=game.id, user_id=user.id, is_active=True))
+        session.commit()
+        extra.append(user)
+    assert open_deposit(session, game.id, rich.id, 100, 7, date(2026, 12, 30))[1] == "success"
+    poor = extra[-1]
+
+    result = compute_redistribution_swap(
+        session, game.id, poor, players + extra, include_deposits=True,
+    )
+
+    rich_user, before, rich_coins, delta = result
+    assert (rich_user.id, before, rich_coins, delta) == (rich.id, 0, 300, 200)
 
 
 def test_returned_player_can_extend_before_the_next_draw(credit_session, env):
@@ -579,7 +605,7 @@ def test_new_debtor_is_marked_in_the_top_right_away(credit_session, env):
     _make_overdue(session, game, players[0])
 
     debtors = get_unmarked_debtor_ids(session, game.id)
-    board = get_leaderboard_by_year_with_deposits(session, game.id, YEAR)
+    board = get_leaderboard_with_deposits(session, game.id)
 
     assert debtors == {players[0].id}
     table = build_coins_table(board, {}, debtors)
@@ -602,7 +628,7 @@ def test_leaderboard_subtracts_debt(credit_session, env):
     session, game, players = credit_session
     _take(session, game, players[0])
 
-    totals = {u.id: c for u, c in get_leaderboard_by_year_with_deposits(session, game.id, YEAR)}
+    totals = {u.id: c for u, c in get_leaderboard_with_deposits(session, game.id)}
 
     assert totals[players[0].id] == 95
 
@@ -633,7 +659,7 @@ def test_swap_uses_net_value_and_caps_by_wallet(credit_session, env):
     _take(session, game, poor, amount=10)  # кошелёк 30, долг 11
     _give(session, game, poor, -30)        # чистыми -11
 
-    result = compute_redistribution_swap(session, game.id, YEAR, poor, players + extra)
+    result = compute_redistribution_swap(session, game.id, poor, players + extra)
 
     rich, before, rich_coins, delta = result
     assert (rich.id, before, rich_coins, delta) == (players[1].id, -11, 300, 300)
