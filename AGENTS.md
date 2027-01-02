@@ -28,3 +28,9 @@ Telegram-бот «пидор дня» с экономикой пидор-кой�
 - Для задач на изменение репозитория агент сам коммитит правки, открывает PR в `main` и проверяет CI. Владелец смотрит PR по своей явной просьбе.
 - Когда владелец поручил merge или выкладку для текущей задачи, агент после успешных проверок сам мержит PR и проверяет сборку образа и готовность новой версии на `vdsina1`.
 - Инфраструктуру (k8s, helm, terraform, ansible, ручные миграции) агенты не трогают.
+
+## Агенты и скиллы
+
+- Единый источник субагентов (`architect`, `coder`, `reviewer`) — `.agents/roles/` (`manifest.json` + `<role>.md`). После правки запускай `python3 scripts/sync_agents.py` — скрипт обновляет манифесты для Antigravity (`.agents/agents/`), Claude Code (`.claude/agents/`) и Codex (`.codex/agents/` + `.codex/config.toml`), а `pytest` проверяет, что они не разошлись.
+- Единый источник скиллов (`/feature`, `/review` и новых) — `.agents/skills/<name>/SKILL.md` (Antigravity и Codex читают нативно; Claude Code — через симлинки `.claude/skills/<name>`, которые тоже поддерживает `scripts/sync_agents.py`).
+

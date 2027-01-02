@@ -1,0 +1,89 @@
+{
+  "codex": {
+    "max_threads": 6,
+    "max_depth": 1
+  },
+  "roles": [
+    {
+      "name": "architect",
+      "prompt_file": "architect.md",
+      "description": "Проектирует подход к задаче в Pidor Bot — исследует код (read-only), предлагает план, перечисляет затрагиваемые файлы и выносит продуктовые развилки. Ничего не меняет. Используй в начале нетривиальной задачи, до написания кода.",
+      "claude": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob"
+        ],
+        "model": "opus"
+      },
+      "antigravity": {
+        "tools": [
+          "read_file",
+          "run_command",
+          "send_message"
+        ],
+        "subagent": true,
+        "mainAgent": false,
+        "model": "inherit",
+        "commandExecutionPolicy": "sandbox"
+      },
+      "codex": {
+        "sandbox_mode": "read-only"
+      }
+    },
+    {
+      "name": "coder",
+      "prompt_file": "coder.md",
+      "description": "Реализует задачу в коде Pidor Bot по плану, пишет тесты, гоняет pytest до зелёного и коммитит в фиче-ветке. Используй, когда есть чёткая задача или план. НЕ пушит, НЕ деплоит.",
+      "claude": {
+        "tools": [
+          "Read",
+          "Edit",
+          "Write",
+          "Grep",
+          "Glob",
+          "Bash"
+        ],
+        "model": "sonnet"
+      },
+      "antigravity": {
+        "subagent": true,
+        "mainAgent": false,
+        "model": "inherit",
+        "commandExecutionPolicy": "sandbox"
+      },
+      "codex": {
+        "sandbox_mode": "workspace-write"
+      }
+    },
+    {
+      "name": "reviewer",
+      "prompt_file": "reviewer.md",
+      "description": "Независимо проверяет изменения в Pidor Bot — читает дифф против origin/main, сам перезапускает pytest, ищет регрессии и пробелы в тестах. Возвращает вердикт PASS/FAIL. НЕ правит файлы репозитория.",
+      "claude": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Bash",
+          "Write"
+        ],
+        "model": "sonnet"
+      },
+      "antigravity": {
+        "tools": [
+          "read_file",
+          "run_command",
+          "send_message"
+        ],
+        "subagent": true,
+        "mainAgent": false,
+        "model": "inherit",
+        "commandExecutionPolicy": "sandbox"
+      },
+      "codex": {
+        "sandbox_mode": "read-only"
+      }
+    }
+  ]
+}
