@@ -3,14 +3,15 @@ import pytest
 from unittest.mock import MagicMock, Mock, patch
 from datetime import datetime
 
+from sqlmodel import Session, SQLModel, create_engine
+
 from bot.handlers.game.coin_service import (
     add_coins,
     get_balance,
     get_leaderboard,
-    get_leaderboard_by_year,
     compute_redistribution_swap,
 )
-from bot.app.models import PidorCoinTransaction, TGUser
+from bot.app.models import Game, GamePlayer, PidorCoinTransaction, TGUser
 
 
 def _make_player(player_id: int) -> MagicMock:
@@ -193,125 +194,6 @@ def test_get_leaderboard_empty_when_no_transactions(mock_db_session):
 
 
 @pytest.mark.unit
-def test_get_leaderboard_by_year_returns_year_specific_top(mock_db_session, sample_players):
-    """Test get_leaderboard_by_year returns top users for specific year."""
-    # Setup
-    game_id = 1
-    year = 2024
-    limit = 2
-
-    # Mock exec result with user balances for specific year
-    mock_result = MagicMock()
-    mock_result.all.return_value = [
-        (sample_players[0], 8),   # Player 1 with 8 coins in 2024
-        (sample_players[1], 5)    # Player 2 with 5 coins in 2024
-    ]
-
-    mock_db_session.exec.return_value = mock_result
-
-    # Execute
-    result = get_leaderboard_by_year(mock_db_session, game_id, year, limit)
-
-    # Verify exec was called
-    mock_db_session.exec.assert_called_once()
-
-    # Verify correct year-specific leaderboard is returned
-    assert len(result) == 2
-    assert result[0] == (sample_players[0], 8)
-    assert result[1] == (sample_players[1], 5)
-
-
-@pytest.mark.unit
-def test_get_leaderboard_by_year_empty_for_year_with_no_transactions(mock_db_session):
-    """Test get_leaderboard_by_year returns empty for year with no transactions."""
-    # Setup
-    game_id = 1
-    year = 2023  # Year with no transactions
-    limit = 10
-
-    # Mock exec returning empty result
-    mock_result = MagicMock()
-    mock_result.all.return_value = []
-
-    mock_db_session.exec.return_value = mock_result
-
-    # Execute
-    result = get_leaderboard_by_year(mock_db_session, game_id, year, limit)
-
-    # Verify empty list is returned
-    assert result == []
-
-
-@pytest.mark.unit
-def test_get_leaderboard_by_year_different_yields_different_results(mock_db_session):
-    """Test get_leaderboard_by_year returns different results for different years."""
-    # Setup
-    game_id = 1
-    year_2023 = 2023
-    year_2024 = 2024
-    limit = 2
-
-    # Create mock players with consistent IDs
-    player1 = MagicMock()
-    player1.id = 1
-    player1.first_name = "Player1"
-
-    player2 = MagicMock()
-    player2.id = 2
-    player2.first_name = "Player2"
-
-    player3 = MagicMock()
-    player3.id = 3
-    player3.first_name = "Player3"
-
-    # Mock different results for different years
-    mock_result_2023 = MagicMock()
-    mock_result_2023.all.return_value = [
-        (player2, 12),  # Player 2 with 12 coins in 2023
-        (player3, 7)    # Player 3 with 7 coins in 2023
-    ]
-
-    mock_result_2024 = MagicMock()
-    mock_result_2024.all.return_value = [
-        (player1, 15),  # Player 1 with 15 coins in 2024
-        (player2, 8)    # Player 2 with 8 coins in 2024
-    ]
-
-    # Configure mock to return different results based on year
-    call_count = 0
-
-    def exec_side_effect(stmt):
-        nonlocal call_count
-        call_count += 1
-        # First call for 2023, second call for 2024
-        if call_count == 1:
-            return mock_result_2023
-        else:
-            return mock_result_2024
-
-    mock_db_session.exec.side_effect = exec_side_effect
-
-    # Execute for 2023
-    result_2023 = get_leaderboard_by_year(mock_db_session, game_id, year_2023, limit)
-
-    # Execute for 2024
-    result_2024 = get_leaderboard_by_year(mock_db_session, game_id, year_2024, limit)
-
-    # Verify different results for different years
-    assert len(result_2023) == 2
-    assert result_2023[0][1] == 12  # Check amount for player2 in 2023
-    assert result_2023[1][1] == 7   # Check amount for player3 in 2023
-
-    assert len(result_2024) == 2
-    assert result_2024[0][1] == 15  # Check amount for player1 in 2024
-    assert result_2024[1][1] == 8  # Check amount for player2 in 2024
-
-    # Verify that results are different between years
-    # The leaderboards should have different top players and amounts
-    assert result_2023 != result_2024  # Overall results should be different
-
-
-@pytest.mark.unit
 def test_add_coins_negative_amount_raises_error(mock_db_session):
     """Test add_coins raises ValueError for negative amounts."""
     # Setup
@@ -355,7 +237,7 @@ def test_get_balance_handles_negative_transactions(mock_db_session):
 
 @pytest.mark.unit
 @patch("bot.handlers.game.coin_service.get_balance", return_value=100)
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_compute_redistribution_swap_basic(mock_leaderboard, mock_balance, mock_db_session):
     """Winner is the poorest of 11 players — swaps with richest."""
     players = [_make_player(i) for i in range(1, 12)]  # 11 players
@@ -365,7 +247,7 @@ def test_compute_redistribution_swap_basic(mock_leaderboard, mock_balance, mock_
     board = [(players[i], 100 - i * 5) for i in range(10)] + [(winner, 22)]
     mock_leaderboard.return_value = board
 
-    result = compute_redistribution_swap(mock_db_session, 1, 2026, winner, players)
+    result = compute_redistribution_swap(mock_db_session, 1, winner, players)
 
     assert result is not None
     rich_user, winner_final, rich_coins, delta = result
@@ -376,7 +258,7 @@ def test_compute_redistribution_swap_basic(mock_leaderboard, mock_balance, mock_
 
 
 @pytest.mark.unit
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_compute_redistribution_swap_too_few_players(mock_leaderboard, mock_db_session):
     """Returns None when active_players <= 10."""
     players = [_make_player(i) for i in range(1, 11)]  # exactly 10 players
@@ -385,12 +267,12 @@ def test_compute_redistribution_swap_too_few_players(mock_leaderboard, mock_db_s
     board = [(players[i], 50 - i * 4) for i in range(9)] + [(winner, 1)]
     mock_leaderboard.return_value = board
 
-    result = compute_redistribution_swap(mock_db_session, 1, 2026, winner, players)
+    result = compute_redistribution_swap(mock_db_session, 1, winner, players)
     assert result is None
 
 
 @pytest.mark.unit
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_compute_redistribution_swap_winner_not_in_bottom(mock_leaderboard, mock_db_session):
     """Returns None when winner is not in bottom-N."""
     players = [_make_player(i) for i in range(1, 12)]
@@ -399,12 +281,12 @@ def test_compute_redistribution_swap_winner_not_in_bottom(mock_leaderboard, mock
     board = [(winner, 200)] + [(players[i], 100 - i * 8) for i in range(1, 11)]
     mock_leaderboard.return_value = board
 
-    result = compute_redistribution_swap(mock_db_session, 1, 2026, winner, players)
+    result = compute_redistribution_swap(mock_db_session, 1, winner, players)
     assert result is None
 
 
 @pytest.mark.unit
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_compute_redistribution_swap_delta_zero(mock_leaderboard, mock_db_session):
     """Returns None when winner_final >= rich_coins (delta <= 0)."""
     players = [_make_player(i) for i in range(1, 12)]
@@ -414,13 +296,13 @@ def test_compute_redistribution_swap_delta_zero(mock_leaderboard, mock_db_sessio
     board = [(players[i], 50) for i in range(10)] + [(winner, 50)]
     mock_leaderboard.return_value = board
 
-    result = compute_redistribution_swap(mock_db_session, 1, 2026, winner, players)
+    result = compute_redistribution_swap(mock_db_session, 1, winner, players)
     assert result is None
 
 
 @pytest.mark.unit
 @patch("bot.handlers.game.coin_service.get_balance", return_value=100)
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_compute_redistribution_swap_zero_coins_player(mock_leaderboard, mock_balance, mock_db_session):
     """Player with 0 coins (not in leaderboard) is added to board correctly."""
     players = [_make_player(i) for i in range(1, 12)]
@@ -430,7 +312,7 @@ def test_compute_redistribution_swap_zero_coins_player(mock_leaderboard, mock_ba
     board = [(players[i], 100 - i * 5) for i in range(10)]
     mock_leaderboard.return_value = board
 
-    result = compute_redistribution_swap(mock_db_session, 1, 2026, winner, players)
+    result = compute_redistribution_swap(mock_db_session, 1, winner, players)
 
     assert result is not None
     rich_user, winner_final, rich_coins, delta = result
@@ -441,7 +323,7 @@ def test_compute_redistribution_swap_zero_coins_player(mock_leaderboard, mock_ba
 
 @pytest.mark.unit
 @patch("bot.handlers.game.coin_service.get_balance", return_value=190)
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_compute_redistribution_swap_correct_index_mapping(mock_leaderboard, mock_balance, mock_db_session):
     """2nd-to-last maps to 2nd richest (swap_size=2 with 20 players)."""
     players = [_make_player(i) for i in range(1, 21)]  # 20 players → swap_size=2
@@ -453,7 +335,7 @@ def test_compute_redistribution_swap_correct_index_mapping(mock_leaderboard, moc
     )
     mock_leaderboard.return_value = board
 
-    result = compute_redistribution_swap(mock_db_session, 1, 2026, winner, players)
+    result = compute_redistribution_swap(mock_db_session, 1, winner, players)
 
     assert result is not None
     rich_user, _, _, _ = result
@@ -466,11 +348,11 @@ def test_compute_redistribution_swap_correct_index_mapping(mock_leaderboard, moc
 @pytest.mark.unit
 @patch("bot.handlers.game.coin_service.get_balance", return_value=50)
 @patch("bot.handlers.game.coin_service.get_open_deposit_amounts")
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_swap_counts_deposits_and_caps_delta_by_rich_wallet(
     mock_leaderboard, mock_deposits, mock_balance, mock_db_session
 ):
-    """Тело вклада считается в годовом балансе, но своп двигает только кошелёк богатого."""
+    """Тело вклада считается в балансе, но своп двигает только кошелёк богатого."""
     players = [_make_player(i) for i in range(1, 12)]
     winner = players[-1]
     board = [(players[i], 100 - i * 5) for i in range(10)] + [(winner, 22)]
@@ -478,19 +360,19 @@ def test_swap_counts_deposits_and_caps_delta_by_rich_wallet(
     mock_deposits.return_value = {players[0].id: 20}
 
     result = compute_redistribution_swap(
-        mock_db_session, 1, 2026, winner, players, include_deposits=True
+        mock_db_session, 1, winner, players, include_deposits=True
     )
 
     rich_user, winner_final, rich_coins, delta = result
     assert rich_user.id == players[0].id
-    assert (winner_final, rich_coins) == (22, 120)     # 100 за год + 20 на вкладе
+    assert (winner_final, rich_coins) == (22, 120)     # 100 по транзакциям + 20 на вкладе
     assert delta == 50                                 # не больше кошелька (get_balance = 50)
 
 
 @pytest.mark.unit
 @patch("bot.handlers.game.coin_service.get_balance", return_value=100)
 @patch("bot.handlers.game.coin_service.get_open_deposit_amounts")
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_swap_ignores_deposits_when_disabled(
     mock_leaderboard, mock_deposits, mock_balance, mock_db_session
 ):
@@ -499,7 +381,7 @@ def test_swap_ignores_deposits_when_disabled(
     mock_leaderboard.return_value = [(players[i], 100 - i * 5) for i in range(10)] + [(winner, 22)]
     mock_deposits.return_value = {players[0].id: 20}
 
-    result = compute_redistribution_swap(mock_db_session, 1, 2026, winner, players)
+    result = compute_redistribution_swap(mock_db_session, 1, winner, players)
 
     mock_deposits.assert_not_called()
     assert result[2:] == (100, 78)
@@ -508,7 +390,7 @@ def test_swap_ignores_deposits_when_disabled(
 @pytest.mark.unit
 @patch("bot.handlers.game.coin_service.get_balance", return_value=0)
 @patch("bot.handlers.game.coin_service.get_open_deposit_amounts")
-@patch("bot.handlers.game.coin_service.get_leaderboard_by_year")
+@patch("bot.handlers.game.coin_service.get_leaderboard")
 def test_swap_skipped_when_rich_wallet_is_empty(
     mock_leaderboard, mock_deposits, mock_balance, mock_db_session
 ):
@@ -518,5 +400,74 @@ def test_swap_skipped_when_rich_wallet_is_empty(
     mock_deposits.return_value = {players[0].id: 100}
 
     assert compute_redistribution_swap(
-        mock_db_session, 1, 2026, winner, players, include_deposits=True
+        mock_db_session, 1, winner, players, include_deposits=True
     ) is None
+
+
+# ---- баланс за всё время на SQLite ----
+
+@pytest.fixture
+def sqlite_game():
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        game = Game(chat_id=-1001)
+        session.add(game)
+        session.commit()
+        session.refresh(game)
+        yield session, game
+
+
+def _add_player(session, game, index, coins_by_year, is_active=True):
+    player = TGUser(tg_id=7000 + index, username=f"p{index}", first_name=f"P{index}")
+    session.add(player)
+    session.commit()
+    session.refresh(player)
+    session.add(GamePlayer(game_id=game.id, user_id=player.id, is_active=is_active))
+    for year, amount in coins_by_year.items():
+        session.add(PidorCoinTransaction(
+            game_id=game.id, user_id=player.id, amount=amount, year=year, reason="seed",
+        ))
+    session.commit()
+    return player
+
+
+@pytest.mark.unit
+def test_leaderboard_sums_coins_from_different_years(sqlite_game):
+    session, game = sqlite_game
+    veteran = _add_player(session, game, 1, {2025: 70, 2026: 50})
+    newcomer = _add_player(session, game, 2, {2026: 100})
+
+    board = [(user.id, coins) for user, coins in get_leaderboard(session, game.id)]
+
+    assert board == [(veteran.id, 120), (newcomer.id, 100)]
+
+
+@pytest.mark.unit
+def test_swap_picks_rich_by_previous_years_savings(sqlite_game):
+    session, game = sqlite_game
+    saver = _add_player(session, game, 1, {2025: 500})
+    current_leader = _add_player(session, game, 2, {2026: 100})
+    others = [_add_player(session, game, i, {2026: 40 + i}) for i in range(3, 11)]
+    winner = _add_player(session, game, 11, {2026: 5})
+    players = [saver, current_leader, *others, winner]
+
+    rich_user, before, rich_coins, delta = compute_redistribution_swap(session, game.id, winner, players)
+
+    assert (rich_user.id, before, rich_coins, delta) == (saver.id, 5, 500, 495)
+
+
+@pytest.mark.unit
+def test_swap_uses_real_balance_of_poor_player_behind_many_inactive_players(sqlite_game):
+    """Ушедшие богачи не должны вытеснять активного бедняка из выборки."""
+    session, game = sqlite_game
+    for i in range(100, 125):
+        _add_player(session, game, i, {2025: 1000}, is_active=False)
+    rich = _add_player(session, game, 1, {2025: 500})
+    others = [_add_player(session, game, i, {2026: 100 + i}) for i in range(2, 11)]
+    winner = _add_player(session, game, 11, {2026: 7})
+    players = [rich, *others, winner]
+
+    rich_user, before, rich_coins, delta = compute_redistribution_swap(session, game.id, winner, players)
+
+    assert (rich_user.id, before, rich_coins, delta) == (rich.id, 7, 500, 493)

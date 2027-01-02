@@ -26,7 +26,7 @@ commands = [
     ('pidormissed', 'show missed days in current year'),
     # ('pidorfinalstatus', 'show final voting status'),
     # ('pidorcoinsme', 'show your pidorcoin balance'),
-    ('pidorcoinsstats', 'show pidorcoin stats for current year'),
+    ('pidorcoinsstats', 'show pidorcoin leaderboard'),
     ('pidorshop', 'open pidorcoin shop'),
     ('roulette', 'open or show the casino table (beta)'),
     # ('meme', 'get some random meme'),

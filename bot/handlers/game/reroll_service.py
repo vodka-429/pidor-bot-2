@@ -189,7 +189,7 @@ def execute_reroll(
     coin_swap = None
     if is_self_pidor and config.constants.coin_swap_enabled:
         coin_swap = compute_redistribution_swap(
-            db_session, game_id, year, new_winner, players, include_deposits=True,
+            db_session, game_id, new_winner, players, include_deposits=True,
         )
         if coin_swap:
             rich_user, _, _, delta = coin_swap

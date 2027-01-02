@@ -24,7 +24,7 @@ from bot.handlers.game.text_static import STATS_PERSONAL, \
     YEAR_RESULTS_ANNOUNCEMENT, TIEBREAKER_SUMMARY, REGISTRATION_MANY_SUCCESS, \
     ERROR_ALREADY_REGISTERED_MANY, VOTING_ENDED_RESPONSE, \
     COIN_INFO, \
-    COINS_PERSONAL, COINS_CURRENT_YEAR, COINS_ALL_TIME, COINS_LIST_ITEM, COIN_EARNED, COIN_INFO_SELF_PIDOR, COIN_SWAP_MESSAGE, \
+    COINS_PERSONAL, COINS_TOP, COINS_LIST_ITEM, COIN_EARNED, COIN_INFO_SELF_PIDOR, COIN_SWAP_MESSAGE, \
     PLAYER_REMOVE_SUCCESS, PLAYER_REMOVE_NONE, PLAYER_REMOVE_NOT_ADMIN
 from bot.handlers.game.membership_service import (
     get_active_players, get_deactivated_player_ids, reactivate_player, remove_inactive_players
@@ -36,7 +36,7 @@ from bot.handlers.game.config import ChatConfig, get_config, get_enabled_chats
 from bot.handlers.game.draw_schedule_service import (
     MOSCOW_TZ, as_utc, choose_next_draw_at, day_to_date, format_draw_locked, format_next_draw, latest_draw, lock_game,
 )
-from bot.handlers.game.coin_service import add_coins, get_balance, get_leaderboard, get_leaderboard_by_year, get_leaderboard_by_year_with_deposits, compute_redistribution_swap
+from bot.handlers.game.coin_service import add_coins, get_balance, get_leaderboard_with_deposits, compute_redistribution_swap
 from bot.handlers.game.result_delivery import deliver_result, safe_answer
 from bot.handlers.game.shop_service import is_leap_year, get_days_in_year, spend_coins
 from bot.utils import escape_markdown2, escape_word, format_number, ECallbackContext
@@ -381,7 +381,7 @@ async def pidor_cmd(update: Update, context: GECallbackContext):
         coin_swap = None
         if is_self_pidor and config.constants.coin_swap_enabled:
             coin_swap = compute_redistribution_swap(
-                context.db_session, context.game.id, cur_year, winner, players,
+                context.db_session, context.game.id, winner, players,
                 include_deposits=True,
             )
             if coin_swap:
@@ -1491,19 +1491,16 @@ async def pidorcoinsme_cmd(update: Update, context: GECallbackContext):
 
 @ensure_game
 async def pidorcoinsstats_cmd(update: Update, context: GECallbackContext):
-    """Показать топ по пидор-койнам за текущий год"""
+    """Показать топ по пидор-койнам за всё время"""
     logger.info(f"pidorcoinsstats_cmd started for chat {update.effective_chat.id}")
 
-    # Получаем текущий год
-    cur_year = current_datetime().year
-
-    # Получаем топ по койнам за текущий год
-    # Тела открытых вкладов считаются в годовом топе независимо от флага: койны нельзя спрятать на вкладе
-    leaderboard = get_leaderboard_by_year_with_deposits(context.db_session, context.game.id, cur_year, limit=50)
+    # Получаем топ по койнам за всё время
+    # Тела открытых вкладов считаются в топе независимо от флага: койны нельзя спрятать на вкладе
+    leaderboard = get_leaderboard_with_deposits(context.db_session, context.game.id, limit=50)
 
     if len(leaderboard) == 0:
         await update.effective_chat.send_message(
-            "📊 В этом году ещё нет пидор\\-койнов\\!",
+            "📊 В этом чате ещё нет пидор\\-койнов\\!",
             parse_mode="MarkdownV2"
         )
         return
@@ -1513,10 +1510,10 @@ async def pidorcoinsstats_cmd(update: Update, context: GECallbackContext):
     from bot.handlers.game import credit_service
     debtor_ids = credit_service.get_unmarked_debtor_ids(context.db_session, context.game.id)
     player_table = build_coins_table(leaderboard, deposits, debtor_ids)
-    answer = COINS_CURRENT_YEAR.format(player_stats=player_table,
-                                       player_count=len(context.game.players))
+    answer = COINS_TOP.format(player_stats=player_table,
+                              player_count=len(context.game.players))
     await update.effective_chat.send_message(answer, parse_mode="MarkdownV2")
-    logger.info(f"Showed coin stats for year {cur_year}, {len(leaderboard)} players")
+    logger.info(f"Showed all-time coin stats, {len(leaderboard)} players")
 
 
 @ensure_game
